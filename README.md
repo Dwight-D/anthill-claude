@@ -8,7 +8,15 @@ Claude Code mods (a Claude Code plugin) for Anthill sessions: UI, hooks, and oth
 - **language-sanitization** — rewrites wording that can trip model safeguards before it leaves the session, and shows a toast for each rewrite (see below).
 - **session-correlation** — records which Claude Code session (and subagent) works which backlog item in the anthill sessions ledger (see below).
 - **now-pane** — a docked "Anthill" pane listing the installation's active and validation backlog items, key chips under transcript rows that mention an item (`ANT-74` or `¤ah:ANT-74`), a detail view, a status-line count and the `/ant` command (see below).
+- **skills** — `explore` and `worker-explore`: codebase discovery delegated to a cheap haiku explorer, which returns a facts-only summary (see below).
 - **spark-nodes** — chips under messages that mention a Spark node as `¤sp:n` or `¤sp:PROJ-n`; pressing one opens a box with the node's title, type and summary, and "Show content" fetches the full content on demand (see below). Colors come from `hooks/theme.ts`.
+
+### skills
+
+The plugin ships two skills in `skills/`, loaded from the plugin root on install:
+
+- `explore` (parent side) — spawns a haiku `Explore` subagent with a self-contained brief and works from its fact report. Invoked by agents on their own or by the user as `/explore`.
+- `worker-explore` (explorer side) — the report contract the explorer follows (facts only, read-only, numbered sections, length cap). Agent-only; invoked as the first line of the explorer brief.
 
 ### language-sanitization
 
