@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
+- task-loop: `models` and `efforts` launch arguments override the role table per run, e.g. `models: { 'spec-writer': 'sonnet' }`; the return value reports the models used.
+- task-loop: `delivery` is a required field of the implementer and test-runner returns, so a run that delivered is never reported as blocked.
 - task-loop: the implementer and test-writer contracts state that file content changes only through Edit/Write (no shell-written content, existing encoding and line endings kept). The implementer creates and checks out the `task-loop-<KEY>` work branch before the first change, confirms it, never commits on `main`, and returns it as the required `branch` field (also in the run's return value); the test-writer and test-runner verify that branch is checked out.
 - task-loop: the delivering agent (the implementer on the trivial path, the test-runner on the tested path) runs every evidence command or check the item's `## Acceptance` names and records each (command, exit code, last lines) in `evidence.md` under `## Acceptance checks` and in the return value as `evidence.acceptance = { by, checks }`. A failing check is a failed stage: the trivial path returns blocked with the check as reason; the tested path's report is `Result: fail` and enters the fix loop. No new stage or agent. Spec F-TL-D06.
 
