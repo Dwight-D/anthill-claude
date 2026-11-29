@@ -839,3 +839,82 @@ test('ANT-19: the return value reports models for all roles, overrides applied',
   assert.equal(x.r.models['spec-writer'], 'fable')
   assert.equal(x.r.models.reviewer, 'opus')
 })
+
+// ---------------------------------------------------------------- ANT-22: shell-write ban and work branch
+
+const NO_SHELL = [/Edit and Write/, /Set-Content/, /Out-File/, /sed -i/, /redirect/i, /encoding/i, /line endings/i]
+
+test('ANT-22: implementer contract: content only via Edit/Write, no shell writes, encoding and line endings kept', async () => {
+  const { calls } = await run(withKey())
+  const p = calls.find(c => c.stage === 'implement').prompt
+  for (const re of NO_SHELL) assert.match(p, re, String(re))
+})
+
+test('ANT-22: test-writer contract: content only via Edit/Write, no shell writes, encoding and line endings kept', async () => {
+  const { calls } = await run(withKey({}), { plan: tested })
+  const p = calls.find(c => c.stage === 'write-tests').prompt
+  for (const re of NO_SHELL) assert.match(p, re, String(re))
+})
+
+test('ANT-22: implementer contract: create and check out task-loop-<KEY>, confirm it, never commit on main', async () => {
+  const { calls } = await run(withKey())
+  const p = calls.find(c => c.stage === 'implement').prompt
+  assert.match(p, /task-loop-<KEY>/)
+  assert.match(p, /git branch --show-current/)
+  assert.match(p, /main/)
+  assert.match(p, /branch/i)
+})
+
+test('ANT-22: test-writer and test-runner contracts: same work branch, verified before committing/running', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  for (const s of ['write-tests', 'run-tests']) {
+    const p = calls.find(c => c.stage === s).prompt
+    assert.match(p, /task-loop-<KEY>/, s)
+    assert.match(p, /git branch --show-current/, s)
+  }
+  assert.match(calls.find(c => c.stage === 'write-tests').prompt, /never commit on `?main/)
+})
+
+test('ANT-22: IMPLEMENT schema requires a string branch', async () => {
+  const { calls } = await run(withKey())
+  const s = calls.find(c => c.stage === 'implement').opts.schema
+  assert.ok(s.required.includes('branch'))
+  assert.equal(s.properties.branch.type, 'string')
+})
+
+test('ANT-22: the run return value carries the implementer branch (trivial and tested)', async () => {
+  let x = await run(withKey(), { implement: c => ({ ...ok({ buildGate: gate(), commits: ['i'], branch: 'task-loop-ANT-11' }), ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : NOT_DELIVERING) }) })
+  assert.equal(x.r.outcome, 'delivered')
+  assert.equal(x.r.branch, 'task-loop-ANT-11')
+  x = await run(withKey(), {
+    plan: tested,
+    implement: ok({ buildGate: gate(), commits: ['i'], branch: 'task-loop-ANT-11', ...NOT_DELIVERING }),
+    'run-tests': { ...PASS, ...DELIVERED },
+  })
+  assert.equal(x.r.outcome, 'delivered')
+  assert.equal(x.r.branch, 'task-loop-ANT-11')
+})
+
+test('ANT-22: branch is a string in the return value before any implementer call returns one', async () => {
+  const { r } = await run(withKey({ until: 'spec' }))
+  assert.equal(typeof r.branch, 'string')
+})
+
+test('ANT-22: a product-bug fix round updates branch from the new implementer return', async () => {
+  const { r } = await run(withKey(), {
+    plan: tested,
+    implement: [
+      ok({ buildGate: gate(), commits: ['i1'], branch: 'task-loop-ANT-11', ...NOT_DELIVERING }),
+      ok({ buildGate: gate(), commits: ['i2'], branch: 'task-loop-ANT-11-fix', ...NOT_DELIVERING }),
+    ],
+    'run-tests': [{ ...FAIL, ...NOT_DELIVERING }, { ...PASS, ...DELIVERED }],
+  })
+  assert.equal(r.fixRounds, 1)
+  assert.equal(r.branch, 'task-loop-ANT-11-fix')
+})
+
+test('ANT-22: the script does not validate the branch name', async () => {
+  const { r } = await run(withKey(), { implement: c => ({ ...ok({ buildGate: gate(), commits: ['i'], branch: 'whatever' }), ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : NOT_DELIVERING) }) })
+  assert.equal(r.outcome, 'delivered')
+  assert.equal(r.branch, 'whatever')
+})
