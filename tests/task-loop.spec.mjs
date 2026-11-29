@@ -598,3 +598,113 @@ test('stage agents name their stage in the prompt; the explorer gets a report pa
   }
   assert.ok(calls.find(c => c.stage === 'explore').prompt.includes('REPORT TO'))
 })
+
+// ---------------------------------------------------------------- acceptance checks (F-TL-D06)
+
+const CHECK_OK = { check: 'parse ok', command: 'CHECK-CMD', exitCode: 0, passed: true, tail: '' }
+const CHECK_BAD = { ...CHECK_OK, exitCode: 1, passed: false }
+const NO_TEST_RULE = /run any test|test suite|test recipe/i
+const testedDeliverOnly = () => plan({ testModes: ['unit'], testReportResult: 'pass', slots: { context: true, spec: true, api: true, tests: true, testReport: true } })
+
+test('F-TL-D06 contract text, trivial: the implement prompt names Acceptance, the failure reason and "none named"', async () => {
+  const p = (await run(withKey())).calls.find(c => c.stage === 'implement').prompt
+  assert.ok(p.includes('## Acceptance'))
+  assert.ok(p.includes('acceptance check failed:'))
+  assert.ok(p.includes('none named'))
+  assert.match(p, NO_TEST_RULE)
+})
+
+test('F-TL-D06 contract text, tested: the run-tests prompt names Acceptance and the fail rule', async () => {
+  const p = (await run(withKey(), { plan: tested })).calls.find(c => c.stage === 'run-tests').prompt
+  assert.ok(p.includes('## Acceptance'))
+  assert.ok(p.includes('Acceptance checks'))
+  assert.ok(p.includes('A failing acceptance check makes the Result fail.'))
+})
+
+test('F-TL-D06 implementer on the tested path runs no acceptance check with DELIVER: no', async () => {
+  const p = (await run(withKey(), { plan: tested })).calls.find(c => c.stage === 'implement').prompt
+  assert.ok(p.includes('DELIVER: no'))
+  assert.ok(p.includes('With DELIVER: no, run no acceptance check.'))
+  assert.match(p, NO_TEST_RULE)
+})
+
+test('F-TL-D06 classify prompt: a failing acceptance check is never a test-bug', async () => {
+  const { calls } = await run(withKey(), { plan: tested, ...failThenPass })
+  assert.ok(calls.find(c => c.stage === 'classify').prompt.includes('A failing acceptance check is never a test-bug'))
+})
+
+test('F-TL-D06 trivial pass: evidence.acceptance carries the implementer checks; 3 agents', async () => {
+  const impl = { ...ok({ buildGate: gate(), commits: ['i'] }), ...DELIVERED, acceptanceChecks: [CHECK_OK] }
+  const { r } = await run(withKey(), { implement: impl })
+  assert.equal(r.outcome, 'delivered')
+  assert.deepEqual(r.evidence.acceptance, { by: 'implementer', checks: [CHECK_OK] })
+  assert.equal(r.agents, 3)
+  const empty = await run(withKey(), { implement: { ...impl, acceptanceChecks: [] } })
+  assert.equal(empty.r.outcome, 'delivered')
+  assert.deepEqual(empty.r.evidence.acceptance.checks, [])
+})
+
+test('F-TL-D06 absent acceptanceChecks: delivered, no evidence.acceptance', async () => {
+  const { r } = await run(withKey())
+  assert.equal(r.outcome, 'delivered')
+  assert.equal(r.evidence.acceptance, undefined)
+})
+
+test('F-TL-D06 trivial blocked: the failing check is the reason and is recorded', async () => {
+  const impl = { status: 'blocked', reason: 'acceptance check failed: X', summary: 's', acceptanceChecks: [CHECK_BAD] }
+  const { r } = await run(withKey(), { implement: impl })
+  assert.equal(r.outcome, 'blocked')
+  assert.equal(r.reason, 'implement: acceptance check failed: X')
+  assert.equal(r.controllerCommands[0][2], 'block')
+  assert.deepEqual(r.evidence.acceptance.checks, [CHECK_BAD])
+  assert.equal(r.deliveredBy, null)
+})
+
+test('F-TL-D06 trivial guard: done + delivery with a failing check is blocked', async () => {
+  const impl = { ...ok({ buildGate: gate(), commits: ['i'] }), ...DELIVERED, acceptanceChecks: [CHECK_BAD] }
+  const { r } = await run(withKey(), { implement: impl })
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /^acceptance check failed: parse ok: CHECK-CMD \(exit 1\)/)
+  assert.equal(r.deliveredBy, null)
+  const d = await run(withKey(), {
+    plan: () => plan({ slots: { context: true, spec: true, api: true } }),
+    deliver: { ...ok({ buildGate: gate(), commits: [] }), ...DELIVERED, acceptanceChecks: [CHECK_BAD] },
+  })
+  assert.equal(d.r.outcome, 'blocked')
+  assert.match(d.r.reason, /acceptance check failed: parse ok: CHECK-CMD \(exit 1\)/)
+  assert.equal(d.r.deliveredBy, null)
+})
+
+test('F-TL-D06 tested: a failing check fails the report and enters the fix loop', async () => {
+  const { r, stages } = await run(withKey(), {
+    plan: tested,
+    'run-tests': c => (c.n === 1 ? { ...FAIL, acceptanceChecks: [CHECK_BAD] } : { ...PASS, ...DELIVERED, acceptanceChecks: [CHECK_OK] }),
+  })
+  assert.deepEqual(stages.slice(-4), ['run-tests', 'classify', 'implement', 'run-tests'])
+  assert.equal(r.fixRounds, 1)
+  assert.equal(r.outcome, 'delivered')
+  assert.equal(r.deliveredBy, 'test-runner')
+  assert.deepEqual(r.evidence.acceptance, { by: 'test-runner', checks: [CHECK_OK] })
+})
+
+test('F-TL-D06 tested guard: pass with a failing check is treated as fail; endless failure escalates after 2 rounds', async () => {
+  const { r, stages } = await run(withKey(), {
+    plan: tested,
+    'run-tests': c => (c.n === 1 ? { ...PASS, ...DELIVERED, acceptanceChecks: [CHECK_BAD] } : { ...PASS, ...DELIVERED, acceptanceChecks: [CHECK_OK] }),
+  })
+  assert.equal(stages[stages.indexOf('run-tests') + 1], 'classify')
+  assert.equal(r.fixRounds, 1)
+  assert.equal(r.outcome, 'delivered')
+  const bad = await run(withKey(), { plan: tested, 'run-tests': { ...PASS, ...DELIVERED, acceptanceChecks: [CHECK_BAD] } })
+  assert.equal(bad.r.outcome, 'escalate')
+  assert.equal(bad.r.fixRounds, 2)
+})
+
+test('F-TL-D06 tested deliver-only guard: copied checks that did not pass block the run', async () => {
+  const { r } = await run(withKey(), {
+    plan: testedDeliverOnly,
+    'run-tests': { ...PASS, ...DELIVERED, acceptanceChecks: [CHECK_BAD] },
+  })
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /^acceptance check failed:/)
+})
