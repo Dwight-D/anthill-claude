@@ -385,12 +385,12 @@ the item's Acceptance names no check.
 }
 ```
 
-- **F-TL-L05** `models` and `efforts` override the ง4.2 table for this run
-  only. Each is an object whose keys are role names from ง4.2 and whose
+- **F-TL-L05** `models` and `efforts` override the ยง4.2 table for this run
+  only. Each is an object whose keys are role names from ยง4.2 and whose
   values are non-empty strings (efforts: one of the listed levels). The
   overrides apply to every agent call of the named role, fix rounds
   included. An unknown role, a non-object or a non-string value ends the run
-  at once with `outcome: blocked`, `reason: "bad args: …"`. Examples:
+  at once with `outcome: blocked`, `reason: "bad args: โ€ฆ"`. Examples:
   `models: { 'spec-writer': 'fable' }` (spec with fable);
   `models: { 'spec-writer': 'sonnet' }` (spec with sonnet);
   `specDepth: 'brief', models: { implementer: 'opus' }` (brief spec, opus
