@@ -1,0 +1,600 @@
+// Run: node --test tests/   Spec: docs/specs/spec-task-loop.md §3 (workflow), §4.2 (roles), §7.1 (tests)
+// Loads workflows/task-loop.js as text and runs its body with a stubbed `agent` that records every call
+// and returns scripted results; no real agent starts.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync, readdirSync } from 'node:fs'
+
+const SRC = readFileSync(new URL('../workflows/task-loop.js', import.meta.url), 'utf8')
+  .replace(/^export const meta = ([\s\S]*?\n}\n)/m, 'const meta = $1')
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+const body = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', SRC)
+
+const KEY = 'ANT-11'
+const FRAME = 'You are one stage of the Anthill task loop'
+
+const SLOTS = { research: false, requirements: false, instructions: false, context: false, spec: false, api: false, tests: false, testReport: false }
+const plan = (o = {}) => ({
+  status: 'ok', reason: '', claimed: true,
+  item: { id: KEY, status: 'work', stage: '', claimedByBefore: '' },
+  testReportResult: 'none', testModes: ['build'], needsResearch: false, missingRecipes: [], wroteBriefSpec: true,
+  ...o,
+  slots: { ...SLOTS, ...(o.slots || {}) },
+})
+const ok = (extra = {}) => ({ status: 'done', reason: '', summary: 's', ...extra })
+const gate = (exitCode = 0) => ({ command: 'build', exitCode, tail: '' })
+const ESC = { question: 'q', context: 'c', options: [{ option: 'a', tradeoff: 't' }], recommendation: 'a' }
+const DELIVERED = { delivery: { ran: true, exitCode: 0 } }
+const PASS = { result: 'pass', summary: 'all green', runs: [{ recipe: 'unit', command: 'RUN-CMD-XYZ', exitCode: 0, passed: 3, failed: 0 }] }
+const FAIL = { result: 'fail', summary: 'FAILED-TEST-NAME boom', runs: [{ recipe: 'unit', command: 'RUN-CMD-XYZ', exitCode: 1, passed: 2, failed: 1 }] }
+const REVIEW_PASS = { verdict: 'pass', findings: [], summary: '' }
+
+const defaults = {
+  plan: () => plan(),
+  research: () => ok(),
+  explore: () => ok(),
+  spec: () => ok(),
+  'review-research': () => REVIEW_PASS,
+  'review-spec': () => REVIEW_PASS,
+  implement: c => ({ ...ok({ buildGate: gate(), commits: ['impl1'] }), ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : {}) }),
+  deliver: () => ({ ...ok({ buildGate: gate(), commits: [] }), ...DELIVERED }),
+  'write-tests': () => ok({ compileGate: gate(), files: ['t.spec'], commits: ['tests1'] }),
+  'run-tests': c => ({ ...PASS, ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : {}) }),
+  classify: () => ({ cause: 'product-bug', rationale: 'why', instructions: 'fix it' }),
+}
+
+// handlers[stage]: a value, a function(call), or an array consumed per call (last entry repeats)
+async function run(args, handlers = {}) {
+  const calls = []
+  const counts = {}
+  const agent = async (prompt, opts) => {
+    const stage = String(opts.label).split(' ')[0]
+    const call = { prompt, opts, stage, n: (counts[stage] = (counts[stage] || 0) + 1) }
+    calls.push(call)
+    let h = stage in handlers ? handlers[stage] : defaults[stage]
+    if (Array.isArray(h)) h = h[Math.min(call.n, h.length) - 1]
+    return typeof h === 'function' ? h(call) : h
+  }
+  const result = await body(agent, null, null, () => {}, () => {}, args)
+  return { r: result, calls, stages: calls.map(c => c.stage) }
+}
+const withKey = o => ({ key: KEY, ...o })
+const stageCmd = s => [['anthill', 'backlog', 'stage', KEY, s, '--by', `task-loop:${KEY}`]]
+
+// ---------------------------------------------------------------- args (F-TL-L02, L03)
+
+test('bad args end the run at once without agents or commands (F-TL-L03)', async () => {
+  const bad = [
+    {}, { key: '' }, { key: KEY, preset: 'nope' }, { key: KEY, until: 'later' },
+    { key: KEY, gates: { spec: 'maybe' } }, { key: KEY, gates: { research: 'x' } }, { key: KEY, specDepth: 'huge' },
+  ]
+  for (const a of bad) {
+    const { r, calls } = await run(a)
+    assert.equal(r.outcome, 'blocked', JSON.stringify(a))
+    assert.match(r.reason, /^bad args/, JSON.stringify(a))
+    assert.equal(r.heldClaim, false)
+    assert.deepEqual(r.controllerCommands, [])
+    assert.equal(r.agents, 0)
+    assert.equal(calls.length, 0)
+  }
+})
+
+// ---------------------------------------------------------------- presets (F-TL-P01..P03)
+
+test('build preset: no research, no gates, runs to delivery', async () => {
+  const { r, stages } = await run(withKey(), { plan: () => plan({ needsResearch: true }) })
+  assert.equal(r.preset, 'build')
+  assert.deepEqual(stages, ['plan', 'explore', 'implement'])
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('spec preset: plan, explore, full spec by the spec-writer, then a review stop on spec.md', async () => {
+  const { r, stages, calls } = await run(withKey({ preset: 'spec' }), { plan: () => plan({ wroteBriefSpec: false }) })
+  assert.deepEqual(stages, ['plan', 'explore', 'spec'])
+  assert.equal(calls[2].opts.agentType, 'anthill-claude:thinker')
+  assert.equal(calls[2].opts.model, 'opus')
+  assert.equal(r.outcome, 'review')
+  assert.equal(r.stage, 'spec-review')
+  assert.match(r.reviewFile, /spec\.md$/)
+  assert.deepEqual(r.controllerCommands, stageCmd('spec-review'))
+})
+
+test('research preset: research always runs, then a review stop on research.md; no explore, no spec', async () => {
+  const { r, stages } = await run(withKey({ preset: 'research' }), { plan: () => plan({ needsResearch: false }) })
+  assert.deepEqual(stages, ['plan', 'research'])
+  assert.equal(r.outcome, 'review')
+  assert.equal(r.stage, 'research-review')
+  assert.match(r.reviewFile, /research\.md$/)
+  assert.deepEqual(r.controllerCommands, stageCmd('research-review'))
+})
+
+test('full preset: research only when the lead says so; agent gates review research and spec', async () => {
+  const withRes = await run(withKey({ preset: 'full' }), { plan: () => plan({ needsResearch: true }) })
+  assert.deepEqual(withRes.stages, ['plan', 'research', 'review-research', 'explore', 'spec', 'review-spec', 'implement'])
+  assert.equal(withRes.r.outcome, 'delivered')
+  const without = await run(withKey({ preset: 'full' }), { plan: () => plan({ needsResearch: false }) })
+  assert.deepEqual(without.stages, ['plan', 'explore', 'spec', 'review-spec', 'implement'])
+})
+
+test('explicit args override preset defaults: until, gates, specDepth', async () => {
+  let x = await run(withKey({ until: 'spec' }), { plan: () => plan({ wroteBriefSpec: false }) })
+  assert.equal(x.r.outcome, 'review')
+  assert.equal(x.r.stage, 'spec-review')
+  x = await run(withKey({ until: 'implement' }))
+  assert.equal(x.r.outcome, 'review')
+  assert.equal(x.r.stage, 'implement')
+  assert.match(x.r.reviewFile, /api\.md$/)
+  assert.deepEqual(x.r.controllerCommands, stageCmd('implement'))
+  assert.ok(x.calls.find(c => c.stage === 'implement').prompt.includes('DELIVER: no'))
+  x = await run(withKey({ gates: { spec: 'escalate' } }), { plan: () => plan({ wroteBriefSpec: false }) })
+  assert.equal(x.r.stage, 'spec-review')
+  x = await run(withKey({ preset: 'spec', specDepth: 'brief', gates: { spec: 'none' }, until: 'end' }), { plan: () => plan({ wroteBriefSpec: false }) })
+  assert.equal(x.calls.find(c => c.stage === 'spec').opts.model, 'sonnet', 'forced brief depth runs the lead')
+})
+
+// ---------------------------------------------------------------- spec depth and the brief spec (F-TL-S01, S04, P02)
+
+test('auto depth: neither requirements nor research -> brief spec written in the plan call, no separate spec call', async () => {
+  const { stages, r } = await run(withKey())
+  assert.deepEqual(stages, ['plan', 'explore', 'implement'])
+  assert.equal(r.agents, 3)
+})
+
+test('auto depth: a brief spec the plan call failed to write gets one separate lead call', async () => {
+  const { stages, calls } = await run(withKey(), { plan: () => plan({ wroteBriefSpec: false }) })
+  assert.deepEqual(stages, ['plan', 'explore', 'spec', 'implement'])
+  assert.equal(calls[2].opts.agentType, 'anthill-claude:thinker')
+  assert.equal(calls[2].opts.model, 'sonnet')
+})
+
+test('auto depth: requirements or research slot filled -> full spec by the spec-writer', async () => {
+  for (const slot of ['requirements', 'research']) {
+    const { stages, calls } = await run(withKey(), { plan: () => plan({ wroteBriefSpec: false, slots: { [slot]: true } }) })
+    assert.deepEqual(stages, ['plan', 'explore', 'spec', 'implement'], slot)
+    assert.equal(calls[2].opts.model, 'opus', slot)
+  }
+})
+
+test('specDepth full forces the spec-writer when the slot is empty; a filled spec slot is used as is', async () => {
+  let x = await run(withKey({ specDepth: 'full' }), { plan: () => plan({ wroteBriefSpec: false }) })
+  assert.equal(x.calls.find(c => c.stage === 'spec').opts.model, 'opus')
+  x = await run(withKey({ specDepth: 'full' }), { plan: () => plan({ slots: { spec: true } }) })
+  assert.ok(!x.stages.includes('spec'))
+})
+
+// ---------------------------------------------------------------- slot skipping (F-TL-S02..S07)
+
+test('filled slots skip their stages', async () => {
+  const { stages } = await run(withKey({ preset: 'full' }), {
+    plan: () => plan({ needsResearch: true, slots: { research: true, context: true, spec: true } }),
+  })
+  assert.deepEqual(stages, ['plan', 'implement'])
+})
+
+test('api slot filled on the trivial path: no implement; a deliver-only implementer call delivers (F-TL-D05)', async () => {
+  const { r, calls, stages } = await run(withKey(), { plan: () => plan({ slots: { context: true, spec: true, api: true } }) })
+  assert.deepEqual(stages, ['plan', 'deliver'])
+  assert.equal(calls[1].opts.agentType, 'anthill-claude:coder')
+  assert.ok(calls[1].prompt.includes('MODE: deliver-only'))
+  assert.equal(r.outcome, 'delivered')
+  assert.equal(r.deliveredBy, 'implementer')
+  assert.equal(r.agents, 2)
+})
+
+test('tested path: filled tests slot skips write-tests', async () => {
+  const { stages } = await run(withKey(), { plan: () => plan({ testModes: ['unit'], slots: { context: true, spec: true, api: true, tests: true } }) })
+  assert.deepEqual(stages, ['plan', 'run-tests'])
+})
+
+test('tested path: test-report already pass -> the runner runs deliver-only and delivers (F-TL-D05)', async () => {
+  const { r, calls, stages } = await run(withKey(), {
+    plan: () => plan({ testModes: ['unit'], testReportResult: 'pass', slots: { context: true, spec: true, api: true, tests: true, testReport: true } }),
+  })
+  assert.deepEqual(stages, ['plan', 'run-tests'])
+  assert.ok(calls[1].prompt.includes('MODE: deliver-only'))
+  assert.equal(r.outcome, 'delivered')
+  assert.equal(r.deliveredBy, 'test-runner')
+})
+
+// ---------------------------------------------------------------- trivial vs tested (F-TL-T01..T03, D01)
+
+test('trivial modes (none, build, manual) deliver by the implementer with the build gate as evidence', async () => {
+  for (const m of ['none', 'build', 'manual']) {
+    const { r, calls, stages } = await run(withKey(), { plan: () => plan({ testModes: [m] }) })
+    assert.equal(r.path, 'trivial', m)
+    assert.deepEqual(stages, ['plan', 'explore', 'implement'], m)
+    assert.ok(calls[2].prompt.includes('DELIVER: yes'), m)
+    assert.equal(r.deliveredBy, 'implementer')
+    assert.equal(r.evidence.build.by, 'implementer')
+    assert.equal(r.evidence.build.exitCode, 0)
+    assert.equal(r.evidence.tests, undefined)
+  }
+})
+
+test('each tested mode takes the tested path; the implementer does not deliver; the runner delivers', async () => {
+  for (const m of ['unit', 'http', 'unity-play', 'ui-flow']) {
+    const { r, calls, stages } = await run(withKey(), { plan: () => plan({ testModes: [m] }) })
+    assert.equal(r.path, 'tested', m)
+    assert.deepEqual(stages, ['plan', 'explore', 'implement', 'write-tests', 'run-tests'], m)
+    assert.ok(calls[2].prompt.includes('DELIVER: no'), m)
+    assert.ok(calls[4].prompt.includes('DELIVER: yes'), m)
+    assert.ok(calls[4].prompt.includes('MODE: on-pass'), m)
+    assert.equal(r.deliveredBy, 'test-runner')
+    assert.equal(r.agents, 5)
+    assert.equal(r.fixRounds, 0)
+    assert.equal(r.evidence.tests.by, 'test-runner')
+    assert.equal(r.evidence.tests.result, 'pass')
+    assert.equal(r.evidence.compile.by, 'test-writer')
+    assert.equal(r.evidence.build.by, 'implementer')
+  }
+})
+
+test('a mix of a tested and an untested mode is on the tested path', async () => {
+  const { r } = await run(withKey(), { plan: () => plan({ testModes: ['manual', 'http'] }) })
+  assert.equal(r.path, 'tested')
+})
+
+test('agent counts: 3 on the trivial brief path, 5 on the tested path without fix rounds (§1.4)', async () => {
+  assert.equal((await run(withKey())).r.agents, 3)
+  assert.equal((await run(withKey(), { plan: () => plan({ testModes: ['unit'] }) })).r.agents, 5)
+})
+
+// ---------------------------------------------------------------- gates (F-TL-G01..G03, §3.6)
+
+test('gate none: no reviewer is called', async () => {
+  const { stages } = await run(withKey({ preset: 'full', gates: { research: 'none', spec: 'none' } }), { plan: () => plan({ needsResearch: true }) })
+  assert.ok(!stages.some(s => s.startsWith('review')))
+})
+
+test('gate escalate on research: review stop research-review after the research stage', async () => {
+  const { r, stages } = await run(withKey({ preset: 'full', gates: { research: 'escalate' } }), { plan: () => plan({ needsResearch: true }) })
+  assert.deepEqual(stages, ['plan', 'research'])
+  assert.equal(r.outcome, 'review')
+  assert.equal(r.stage, 'research-review')
+})
+
+test('gate agent: pass continues', async () => {
+  const { r, stages } = await run(withKey({ preset: 'full' }), { plan: () => plan({ needsResearch: true }) })
+  assert.equal(r.outcome, 'delivered')
+  assert.equal(stages.filter(s => s.startsWith('review')).length, 2)
+})
+
+test('gate agent: revise runs the producer once more with the findings, with no second review', async () => {
+  const { r, stages, calls } = await run(withKey({ preset: 'full' }), {
+    plan: () => plan({ wroteBriefSpec: false }),
+    'review-spec': { verdict: 'revise', findings: [{ issue: 'ISSUE-MARK', fix: 'FIX-MARK' }], summary: '' },
+  })
+  assert.deepEqual(stages, ['plan', 'explore', 'spec', 'review-spec', 'spec', 'implement'])
+  assert.ok(calls[4].prompt.includes('REVISION:'))
+  assert.ok(calls[4].prompt.includes('ISSUE-MARK'))
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('gate agent: a reviewed brief spec is revised by the lead', async () => {
+  const { calls } = await run(withKey({ gates: { spec: 'agent' } }), {
+    'review-spec': { verdict: 'revise', findings: [{ issue: 'i', fix: 'f' }], summary: '' },
+  })
+  const rev = calls.find(c => c.prompt.includes('REVISION:'))
+  assert.equal(rev.opts.model, 'sonnet')
+})
+
+test('gate agent: escalate verdict ends the run with the reviewer escalation', async () => {
+  const { r, stages } = await run(withKey({ preset: 'full' }), { 'review-spec': { verdict: 'escalate', findings: [], summary: '', escalation: ESC } })
+  assert.equal(stages.at(-1), 'review-spec')
+  assert.equal(r.outcome, 'escalate')
+  assert.equal(r.stage, 'escalated')
+  assert.deepEqual(r.escalation, ESC)
+  assert.deepEqual(r.controllerCommands, stageCmd('escalated'))
+})
+
+test('gate agent: a reviewer that died is a hard stop', async () => {
+  const { r } = await run(withKey({ preset: 'full' }), { 'review-spec': null })
+  assert.equal(r.outcome, 'blocked')
+  assert.equal(r.controllerCommands[0][2], 'block')
+})
+
+test('gates apply only to this launch: a spec filled before launch is not reviewed (F-TL-G02)', async () => {
+  const { stages } = await run(withKey({ preset: 'full' }), { plan: () => plan({ slots: { spec: true, context: true } }) })
+  assert.ok(!stages.includes('review-spec'))
+})
+
+test('gates apply when the recorded stage names the stage (F-TL-G01)', async () => {
+  const { r } = await run(withKey({ preset: 'spec' }), {
+    plan: () => plan({ item: { id: KEY, status: 'work', stage: 'spec', claimedByBefore: '' }, slots: { spec: true, context: true } }),
+  })
+  assert.equal(r.outcome, 'review')
+  assert.equal(r.stage, 'spec-review')
+})
+
+test('a recorded <stage>-review means the controller reviewed it: the gate counts as passed (F-TL-G03)', async () => {
+  const { r, stages } = await run(withKey({ preset: 'full' }), {
+    plan: () => plan({ item: { id: KEY, status: 'work', stage: 'spec-review', claimedByBefore: '' }, slots: { spec: true, context: true } }),
+  })
+  assert.ok(!stages.includes('review-spec'))
+  assert.equal(r.outcome, 'delivered')
+  const res = await run(withKey({ preset: 'research' }), {
+    plan: () => plan({ item: { id: KEY, status: 'work', stage: 'research-review', claimedByBefore: '' }, slots: { research: true } }),
+  })
+  assert.ok(!res.stages.includes('review-research'))
+})
+
+// ---------------------------------------------------------------- fix loop (§3.7)
+
+const failThenPass = { 'run-tests': c => (c.n === 1 ? FAIL : { ...PASS, ...DELIVERED }) }
+const tested = () => plan({ testModes: ['unit'] })
+
+test('product-bug: the implementer fixes (no delivery, no test commands), the runner re-runs and delivers', async () => {
+  const { r, calls, stages } = await run(withKey(), { plan: tested, ...failThenPass })
+  assert.deepEqual(stages, ['plan', 'explore', 'implement', 'write-tests', 'run-tests', 'classify', 'implement', 'run-tests'])
+  const fix = calls[6]
+  assert.ok(fix.prompt.includes('FIX ROUND 1'))
+  assert.ok(fix.prompt.includes('DELIVER: no'))
+  assert.ok(!fix.prompt.includes('RUN-CMD-XYZ'), 'F-TL-F05')
+  assert.equal(fix.opts.agentType, 'anthill-claude:coder')
+  assert.equal(r.fixRounds, 1)
+  assert.equal(r.outcome, 'delivered')
+  assert.equal(r.deliveredBy, 'test-runner')
+  assert.equal(r.agents, 8)
+})
+
+test('test-bug: the test-writer fixes, then the runner re-runs', async () => {
+  const { r, calls, stages } = await run(withKey(), {
+    plan: tested, ...failThenPass,
+    classify: { cause: 'test-bug', rationale: 'r', instructions: 'i' },
+  })
+  assert.deepEqual(stages.slice(-3), ['classify', 'write-tests', 'run-tests'])
+  assert.ok(calls.find(c => c.stage === 'write-tests' && c.n === 2).prompt.includes('FIX ROUND 1'))
+  assert.equal(r.fixRounds, 1)
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('environment ends the run blocked with a block command carrying the reason', async () => {
+  const { r } = await run(withKey(), { plan: tested, 'run-tests': FAIL, classify: { cause: 'environment', rationale: 'server down', instructions: '' } })
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /^run-tests environment: server down/)
+  assert.deepEqual(r.controllerCommands, [['anthill', 'backlog', 'block', KEY, r.reason]])
+  assert.equal(r.fixRounds, 0)
+})
+
+test('unclear ends the run with an escalation', async () => {
+  const { r } = await run(withKey(), { plan: tested, 'run-tests': FAIL, classify: { cause: 'unclear', rationale: 'dunno', instructions: '' } })
+  assert.equal(r.outcome, 'escalate')
+  assert.equal(r.stage, 'escalated')
+  assert.ok(r.escalation.question)
+  assert.deepEqual(r.controllerCommands, stageCmd('escalated'))
+})
+
+test('a classifier that died is a hard stop', async () => {
+  const { r } = await run(withKey(), { plan: tested, 'run-tests': FAIL, classify: null })
+  assert.equal(r.outcome, 'blocked')
+  assert.equal(r.controllerCommands[0][2], 'block')
+})
+
+test('at most 2 fix rounds: the third failing report escalates', async () => {
+  const { r, stages } = await run(withKey(), { plan: tested, 'run-tests': FAIL })
+  assert.equal(r.fixRounds, 2)
+  assert.equal(stages.filter(s => s === 'classify').length, 2)
+  assert.equal(stages.filter(s => s === 'run-tests').length, 3)
+  assert.equal(r.outcome, 'escalate')
+  assert.ok(r.escalation.question)
+  assert.equal(r.deliveredBy, null)
+})
+
+test('a fix that passes in round 2 delivers with fixRounds 2', async () => {
+  const { r } = await run(withKey(), { plan: tested, 'run-tests': c => (c.n < 3 ? FAIL : { ...PASS, ...DELIVERED }) })
+  assert.equal(r.fixRounds, 2)
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('a stored fail report enters classification directly, without a runner call first', async () => {
+  const { stages } = await run(withKey(), {
+    plan: () => plan({ testModes: ['unit'], testReportResult: 'fail', slots: { context: true, spec: true, api: true, tests: true, testReport: true } }),
+    'run-tests': () => ({ ...PASS, ...DELIVERED }),
+  })
+  assert.deepEqual(stages, ['plan', 'classify', 'implement', 'run-tests'])
+})
+
+test('F-TL-F06: the classify and test-writer prompts state the tests.md ownership rule', async () => {
+  const { calls } = await run(withKey(), {
+    plan: tested, ...failThenPass,
+    classify: { cause: 'test-bug', rationale: 'r', instructions: 'i' },
+  })
+  const cl = calls.find(c => c.stage === 'classify')
+  assert.match(cl.prompt, /tests\.md/)
+  assert.match(cl.prompt, /environment/)
+  const tw = calls.find(c => c.stage === 'write-tests')
+  assert.match(tw.prompt, /tests\.md/)
+  assert.match(tw.prompt, /weaken|did not write/i)
+})
+
+test('the implementer role carries the no-test rule', async () => {
+  const { calls } = await run(withKey())
+  assert.match(calls.find(c => c.stage === 'implement').prompt, /run any test|test suite|test recipe/i)
+})
+
+// ---------------------------------------------------------------- hard stops (§3.8)
+
+test('plan agent died: blocked, no claim, no commands, stage empty (F-TL-H04)', async () => {
+  const { r, stages } = await run(withKey(), { plan: null })
+  assert.deepEqual(stages, ['plan'])
+  assert.equal(r.outcome, 'blocked')
+  assert.equal(r.reason, 'plan: agent died')
+  assert.equal(r.heldClaim, false)
+  assert.deepEqual(r.controllerCommands, [])
+  assert.equal(r.stage, '')
+})
+
+test('claim failed (claimed:false): blocked, no commands, stage as read', async () => {
+  const { r } = await run(withKey(), { plan: () => plan({ claimed: false, status: 'blocked', reason: 'claim refused', item: { id: KEY, status: 'work', stage: 'implement', claimedByBefore: 'x' } }) })
+  assert.equal(r.outcome, 'blocked')
+  assert.equal(r.reason, 'plan: claim refused')
+  assert.equal(r.heldClaim, false)
+  assert.deepEqual(r.controllerCommands, [])
+  assert.equal(r.stage, 'implement')
+})
+
+test('plan blocked after claiming: block command, claim held', async () => {
+  const { r } = await run(withKey(), { plan: () => plan({ status: 'blocked', reason: 'no item' }) })
+  assert.equal(r.reason, 'plan: no item')
+  assert.equal(r.heldClaim, true)
+  assert.deepEqual(r.controllerCommands, [['anthill', 'backlog', 'block', KEY, 'plan: no item']])
+})
+
+test('a tested mode without a recipe blocks at plan (F-TL-T03)', async () => {
+  const { r, stages } = await run(withKey(), { plan: () => plan({ testModes: ['http', 'unit'], missingRecipes: ['http'] }) })
+  assert.deepEqual(stages, ['plan'])
+  assert.equal(r.outcome, 'blocked')
+  assert.equal(r.reason, 'no test recipe for mode http')
+  assert.deepEqual(r.controllerCommands, [['anthill', 'backlog', 'block', KEY, r.reason]])
+})
+
+test('takeover: a previous claimant is reported in takenOverFrom; the loop own handle is not', async () => {
+  let x = await run(withKey(), { plan: () => plan({ item: { id: KEY, status: 'work', stage: '', claimedByBefore: 'worker-3' } }) })
+  assert.equal(x.r.takenOverFrom, 'worker-3')
+  x = await run(withKey(), { plan: () => plan({ item: { id: KEY, status: 'work', stage: '', claimedByBefore: `task-loop:${KEY}` } }) })
+  assert.ok(!x.r.takenOverFrom)
+})
+
+test('stage agents: died, blocked and escalate are hard stops with the right reason and command', async () => {
+  const cases = [
+    ['research', { preset: 'research' }, plan()],
+    ['explore', {}, plan()],
+    ['spec', { specDepth: 'full' }, plan({ wroteBriefSpec: false })],
+    ['implement', {}, plan()],
+    ['write-tests', {}, plan({ testModes: ['unit'] })],
+  ]
+  const full = { buildGate: gate(), commits: [], compileGate: gate(), files: [] }
+  for (const [stage, extra, p] of cases) {
+    let x = await run(withKey(extra), { plan: () => p, [stage]: null })
+    assert.equal(x.r.outcome, 'blocked', stage)
+    assert.equal(x.r.reason, `${stage}: agent died`, stage)
+    assert.deepEqual(x.r.controllerCommands, [['anthill', 'backlog', 'block', KEY, `${stage}: agent died`]], stage)
+    assert.equal(x.r.stage, null, stage)
+    assert.equal(x.r.heldClaim, true, stage)
+    x = await run(withKey(extra), { plan: () => p, [stage]: { status: 'blocked', reason: 'REASON', summary: '', ...full } })
+    assert.equal(x.r.outcome, 'blocked', stage)
+    assert.equal(x.r.reason, `${stage}: REASON`, stage)
+    x = await run(withKey(extra), { plan: () => p, [stage]: { status: 'escalate', reason: '', summary: '', escalation: ESC, ...full } })
+    assert.equal(x.r.outcome, 'escalate', stage)
+    assert.deepEqual(x.r.escalation, ESC, stage)
+    assert.deepEqual(x.r.controllerCommands, stageCmd('escalated'), stage)
+  }
+})
+
+test('run-tests agent died is a hard stop', async () => {
+  const { r } = await run(withKey(), { plan: tested, 'run-tests': null })
+  assert.equal(r.outcome, 'blocked')
+  assert.equal(r.reason, 'run-tests: agent died')
+})
+
+test('delivery that did not run or failed is blocked with the delivering role named', async () => {
+  let x = await run(withKey(), { implement: ok({ buildGate: gate(), commits: [] }) })
+  assert.equal(x.r.outcome, 'blocked')
+  assert.equal(x.r.reason, 'deliver by implementer failed: not run')
+  assert.equal(x.r.controllerCommands[0][2], 'block')
+  x = await run(withKey(), { implement: ok({ buildGate: gate(), commits: [], delivery: { ran: true, exitCode: 2, detail: 'DETAIL' } }) })
+  assert.equal(x.r.reason, 'deliver by implementer failed: DETAIL')
+  x = await run(withKey(), { plan: tested, 'run-tests': PASS })
+  assert.equal(x.r.outcome, 'blocked')
+  assert.equal(x.r.reason, 'deliver by test-runner failed: not run')
+})
+
+// ---------------------------------------------------------------- return shape (§3.11)
+
+const SHAPE = ['outcome', 'key', 'preset', 'stage', 'path', 'testModes', 'stagesRun', 'agents', 'fixRounds', 'deliveredBy',
+  'evidence', 'commits', 'followups', 'controllerCommands', 'heldClaim', 'takenOverFrom', 'workDir']
+
+test('delivered: full shape, stage deliver, no controller commands, commits and followups accumulated', async () => {
+  const { r } = await run(withKey(), {
+    plan: tested,
+    implement: ok({ buildGate: gate(), commits: ['i1'], followups: ['F1'] }),
+    'write-tests': ok({ compileGate: gate(), files: ['a'], commits: ['t1'] }),
+    'run-tests': { ...PASS, ...DELIVERED },
+  })
+  for (const k of SHAPE) assert.ok(k in r, k)
+  assert.equal(r.outcome, 'delivered')
+  assert.equal(r.stage, 'deliver')
+  assert.equal(r.key, KEY)
+  assert.equal(r.preset, 'build')
+  assert.deepEqual(r.testModes, ['unit'])
+  assert.deepEqual(r.stagesRun, ['plan', 'explore', 'implement', 'write-tests', 'run-tests'])
+  assert.ok(!r.controllerCommands || r.controllerCommands.length === 0)
+  assert.equal(r.heldClaim, true)
+  assert.deepEqual([...r.commits].sort(), ['i1', 't1'])
+  assert.deepEqual(r.followups, ['F1'])
+  assert.match(String(r.workDir).replace(/\\/g, '/'), /work\/ANT-11$/)
+  assert.equal(r.evidence.build.command, 'build')
+  assert.equal(r.evidence.compile.exitCode, 0)
+})
+
+test('review outcome: stage, reviewFile and one stage command; heldClaim true', async () => {
+  const { r } = await run(withKey({ preset: 'spec' }))
+  for (const k of SHAPE) assert.ok(k in r, k)
+  assert.equal(r.outcome, 'review')
+  assert.equal(r.heldClaim, true)
+  assert.equal(r.controllerCommands.length, 1)
+})
+
+test('escalate outcome shape: stage escalated, escalation and reason present', async () => {
+  const { r } = await run(withKey(), { implement: { status: 'escalate', reason: 'RSN', summary: '', escalation: ESC, buildGate: gate(), commits: [] } })
+  assert.equal(r.stage, 'escalated')
+  assert.deepEqual(r.escalation, ESC)
+  assert.ok('reason' in r)
+})
+
+// ---------------------------------------------------------------- role -> type -> model (§4.2)
+
+test('every call carries its role type, model, effort, a schema and a label ending in the key', async () => {
+  const { calls } = await run(withKey({ preset: 'full' }), {
+    plan: () => plan({ testModes: ['unit'], needsResearch: true, wroteBriefSpec: false, slots: { requirements: true } }),
+    ...failThenPass,
+  })
+  const want = {
+    plan: ['thinker', 'sonnet', 'medium'],
+    research: ['researcher', 'opus', 'high'],
+    explore: ['explorer', 'haiku', 'low'],
+    spec: ['thinker', 'opus', 'high'],
+    'review-research': ['thinker', 'opus', 'high'],
+    'review-spec': ['thinker', 'opus', 'high'],
+    implement: ['coder', 'sonnet', 'medium'],
+    'write-tests': ['coder', 'sonnet', 'medium'],
+    'run-tests': ['coder', 'haiku', 'low'],
+    classify: ['thinker', 'sonnet', 'medium'],
+  }
+  const seen = new Set()
+  for (const c of calls) {
+    const [type, model, effort] = want[c.stage]
+    assert.equal(c.opts.agentType, `anthill-claude:${type}`, c.stage)
+    assert.equal(c.opts.model, model, c.stage)
+    assert.equal(c.opts.effort, effort, c.stage)
+    assert.ok(c.opts.schema && typeof c.opts.schema === 'object', c.stage)
+    assert.ok(c.opts.label.endsWith(` ${KEY}`), c.stage)
+    assert.ok(c.prompt.startsWith(FRAME), `${c.stage}: common frame first (F-TL-A05)`)
+    seen.add(c.stage)
+  }
+  for (const s of Object.keys(want)) assert.ok(seen.has(s), `exercised ${s}`)
+})
+
+test('a ui-flow item runs the test-runner on frontend-tester; other tested modes use coder', async () => {
+  let x = await run(withKey(), { plan: () => plan({ testModes: ['ui-flow'] }) })
+  assert.equal(x.calls.find(c => c.stage === 'run-tests').opts.agentType, 'anthill-claude:frontend-tester')
+  assert.equal(x.calls.find(c => c.stage === 'implement').opts.agentType, 'anthill-claude:coder')
+  x = await run(withKey(), { plan: () => plan({ testModes: ['unit', 'ui-flow'] }) })
+  assert.equal(x.calls.find(c => c.stage === 'run-tests').opts.agentType, 'anthill-claude:frontend-tester')
+  x = await run(withKey(), { plan: () => plan({ testModes: ['http'] }) })
+  assert.equal(x.calls.find(c => c.stage === 'run-tests').opts.agentType, 'anthill-claude:coder')
+})
+
+test('every agentType the workflow uses is a shipped agent file', async () => {
+  const shipped = readdirSync(new URL('../agents/', import.meta.url)).map(f => f.replace(/\.md$/, ''))
+  const { calls } = await run(withKey({ preset: 'full' }), { plan: () => plan({ testModes: ['ui-flow'], needsResearch: true }) })
+  for (const c of calls) assert.ok(shipped.includes(c.opts.agentType.replace('anthill-claude:', '')), c.opts.agentType)
+})
+
+test('stage agents name their stage in the prompt; the explorer gets a report path', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  for (const s of ['explore', 'implement', 'write-tests', 'run-tests']) {
+    assert.ok(calls.find(x => x.stage === s).prompt.includes(`STAGE: ${s}`), s)
+  }
+  assert.ok(calls.find(c => c.stage === 'explore').prompt.includes('REPORT TO'))
+})
