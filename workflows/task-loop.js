@@ -1,17 +1,101 @@
 export const meta = {
   name: 'task-loop',
-  description: 'Carry one backlog item through plan, research, explore, spec, implement, write-tests, run-tests and deliver, one role agent per stage',
+  description: 'Carry one backlog item through plan, research, explore, spec, implement, write-tests and run-tests to delivery, one role agent per stage',
   whenToUse: 'Launched by the delegate skill with {key, preset, ...}; never by hand-written briefs',
-  phases: [{ title: 'Explore' }],
+  phases: [
+    { title: 'Plan' }, { title: 'Research' }, { title: 'Explore' }, { title: 'Spec' },
+    { title: 'Implement' }, { title: 'Test' }, { title: 'Deliver' },
+  ],
 }
 
+// Spec: anthill-claude/docs/specs/spec-task-loop.md (section 3.12 is the control flow, section 4.3 the role contracts).
+
+// ---- schemas (spec 3.10) ----
+const STR = { type: 'string' }
+const BOOL = { type: 'boolean' }
+const GATE = { type: 'object', required: ['command', 'exitCode'],
+  properties: { command: STR, exitCode: { type: 'integer' }, tail: STR } }
+const DELIVERY = { type: 'object', required: ['ran', 'exitCode'],
+  properties: { ran: BOOL, exitCode: { type: 'integer' }, detail: STR } }
+const ESCALATION = { type: 'object', required: ['question', 'context', 'options', 'recommendation'],
+  properties: {
+    question: STR, context: STR, recommendation: STR,
+    options: { type: 'array', items: { type: 'object', required: ['option', 'tradeoff'],
+      properties: { option: STR, tradeoff: STR } } } } }
+const TEST_MODES = ['none', 'build', 'manual', 'unit', 'http', 'unity-play', 'ui-flow']
+const STAGES = ['plan', 'research', 'research-review', 'explore', 'spec', 'spec-review',
+  'implement', 'write-tests', 'run-tests', 'deliver', 'escalated']
+
+const PLAN = { type: 'object',
+  required: ['status', 'reason', 'claimed', 'item', 'slots', 'testReportResult', 'testModes',
+             'needsResearch', 'missingRecipes', 'wroteBriefSpec'],
+  properties: {
+    status: { enum: ['ok', 'blocked'] },
+    reason: STR,
+    claimed: BOOL,
+    item: { type: 'object', required: ['id', 'status', 'stage', 'claimedByBefore'],
+      properties: { id: STR, status: STR, stage: { enum: [...STAGES, ''] }, claimedByBefore: STR } },
+    slots: { type: 'object',
+      required: ['research', 'requirements', 'instructions', 'context', 'spec', 'api', 'tests', 'testReport'],
+      properties: { research: BOOL, requirements: BOOL, instructions: BOOL, context: BOOL,
+                    spec: BOOL, api: BOOL, tests: BOOL, testReport: BOOL } },
+    testReportResult: { enum: ['pass', 'fail', 'error', 'none'] },
+    testModes: { type: 'array', minItems: 1, items: { enum: TEST_MODES } },
+    needsResearch: BOOL,
+    missingRecipes: { type: 'array', items: { enum: TEST_MODES } },
+    wroteBriefSpec: BOOL,
+  } }
+
+const STAGE = { type: 'object', required: ['status', 'reason', 'summary'],
+  properties: { status: { enum: ['done', 'blocked', 'escalate'] }, reason: STR, summary: STR,
+                escalation: ESCALATION } }
+
+const REVIEW = { type: 'object', required: ['verdict', 'findings', 'summary'],
+  properties: { verdict: { enum: ['pass', 'revise', 'escalate'] }, summary: STR,
+    findings: { type: 'array', items: { type: 'object', required: ['issue', 'fix'],
+      properties: { issue: STR, fix: STR } } },
+    escalation: ESCALATION } }
+
+const IMPLEMENT = { type: 'object', required: ['status', 'reason', 'summary', 'buildGate', 'commits'],
+  properties: { status: { enum: ['done', 'blocked', 'escalate'] }, reason: STR, summary: STR,
+    buildGate: GATE, commits: { type: 'array', items: STR }, escalation: ESCALATION,
+    delivery: DELIVERY, followups: { type: 'array', items: STR } } }
+
+const WRITE_TESTS = { type: 'object', required: ['status', 'reason', 'summary', 'compileGate', 'files', 'commits'],
+  properties: { status: { enum: ['done', 'blocked', 'escalate'] }, reason: STR, summary: STR,
+    compileGate: GATE, files: { type: 'array', items: STR }, commits: { type: 'array', items: STR },
+    escalation: ESCALATION } }
+
+const RUN_TESTS = { type: 'object', required: ['result', 'summary', 'runs'],
+  properties: { result: { enum: ['pass', 'fail', 'error'] }, summary: STR,
+    runs: { type: 'array', items: { type: 'object', required: ['recipe', 'command', 'exitCode', 'passed', 'failed'],
+      properties: { recipe: STR, command: STR, exitCode: { type: 'integer' },
+                    passed: { type: 'integer' }, failed: { type: 'integer' }, skipped: { type: 'integer' } } } },
+    delivery: DELIVERY } }
+
+const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instructions'],
+  properties: { cause: { enum: ['product-bug', 'test-bug', 'environment', 'unclear'] },
+                rationale: STR, instructions: STR } }
+
+// ---- presets, roles, args ----
 const PRESETS = {
   build:    { until: 'end',      research: 'never',  specDepth: 'auto', gates: { research: 'none',     spec: 'none' } },
   spec:     { until: 'spec',     research: 'never',  specDepth: 'full', gates: { research: 'escalate', spec: 'escalate' } },
   research: { until: 'research', research: 'always', specDepth: 'auto', gates: { research: 'escalate', spec: 'escalate' } },
   full:     { until: 'end',      research: 'lead',   specDepth: 'full', gates: { research: 'agent',    spec: 'agent' } },
 }
-const role = name => `anthill-claude:${name}`
+const TESTED = ['unit', 'http', 'unity-play', 'ui-flow']
+const MAX_FIX_ROUNDS = 2
+const ROLES = {
+  lead:          { type: 'thinker',    model: 'sonnet', effort: 'medium' },
+  researcher:    { type: 'researcher', model: 'opus',   effort: 'high' },
+  explorer:      { type: 'explorer',   model: 'haiku',  effort: 'low' },
+  'spec-writer': { type: 'thinker',    model: 'opus',   effort: 'high' },
+  reviewer:      { type: 'thinker',    model: 'opus',   effort: 'high' },
+  implementer:   { type: 'coder',      model: 'sonnet', effort: 'medium' },
+  'test-writer': { type: 'coder',      model: 'sonnet', effort: 'medium' },
+  'test-runner': { type: 'coder',      model: 'haiku',  effort: 'low' },
+}
 
 function resolveArgs(raw) {
   const r = raw || {}
@@ -26,39 +110,368 @@ function resolveArgs(raw) {
     if (!['none', 'agent', 'escalate'].includes(gates[g])) return { error: `bad gate ${g}=${gates[g]}` }
   const specDepth = r.specDepth || p.specDepth
   if (!['auto', 'full', 'brief'].includes(specDepth)) return { error: `bad specDepth ${specDepth}` }
-  return { key: r.key, preset, until, gates, specDepth, research: p.research, force: r.force === true }
+  return { key: r.key, preset, until, gates, specDepth, research: p.research }
 }
 
-const STR = { type: 'string' }
-const EXPLORE_PROBE = {
-  type: 'object',
-  required: ['status', 'reason', 'agentModel', 'preloadedSkills'],
-  properties: {
-    status: { enum: ['ok', 'blocked'] },
-    reason: STR,
-    agentModel: STR,
-    preloadedSkills: { type: 'array', items: STR },
-  },
-}
+// Spec depth for an empty spec slot (F-TL-P02).
+const depthFor = (a, s) => a.specDepth !== 'auto' ? a.specDepth : ((s.requirements || s.research) ? 'full' : 'brief')
 
 const a = resolveArgs(args)
-if (a.error) return { outcome: 'blocked', key: args && args.key, reason: `bad args: ${a.error}`, heldClaim: false, stage: '' }
+if (a.error) return { outcome: 'blocked', key: args && args.key, reason: `bad args: ${a.error}`,
+                      heldClaim: false, stage: '', controllerCommands: [], agents: 0 }
 
-const KEY = a.key
-const dir = `.anthill/backlog/work/${KEY}`
+let KEY = a.key
+const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, testModes: [],
+              stagesRun: [], agents: 0, fixRounds: 0, deliveredBy: null, evidence: {}, commits: [],
+              followups: [], controllerCommands: [], heldClaim: false, takenOverFrom: '',
+              workDir: `.anthill/backlog/work/${KEY}` }
+const classifications = []
+let lastReport = null
+const handle = () => `task-loop:${KEY}`
+const dir = () => `.anthill/backlog/work/${KEY}`
+const STOP = Symbol('stop')
+const stop = (outcome, fields) => ({ [STOP]: true, outcome, ...fields })
 
-const prompt = [
-  `You are the explore stage of task-loop:${KEY} (handle task-loop:${KEY}).`,
-  `Repo: the current working directory.`,
-  `Task: read item ${KEY} with \`anthill backlog show ${KEY}\`, then find the code areas it touches.`,
-  `Find, as a numbered list: 1. the files and types the item concerns; 2. their entry points and tests; 3. the docs that cover them.`,
-  `Cap: 400 words.`,
-  `REPORT TO ${dir}/context.md`,
-  `Also report in your structured result: agentModel = your exact model id; preloadedSkills = the names of the skills preloaded into your context (empty list if none).`,
-].join('\n')
+async function call(stageName, roleName, facts, schema, phaseTitle) {
+  out.agents += 1
+  const spec = ROLES[roleName]
+  const type = roleName === 'test-runner' && out.testModes.includes('ui-flow') ? 'frontend-tester' : spec.type
+  const r = await agent(`${roleContract(roleName)}\n\n${facts}`, {
+    agentType: `anthill-claude:${type}`, model: spec.model, effort: spec.effort,
+    schema, label: `${stageName} ${KEY}`, phase: phaseTitle })
+  out.stagesRun.push(stageName)
+  return r
+}
 
-phase('Explore')
-const r = await agent(prompt, { agentType: role('explorer'), schema: EXPLORE_PROBE, label: `explore ${KEY}`, phase: 'Explore' })
-if (!r) return { outcome: 'blocked', key: KEY, reason: 'explore: agent died', heldClaim: false, stage: 'explore' }
-if (r.status === 'blocked') return { outcome: 'blocked', key: KEY, reason: `explore: ${r.reason}`, heldClaim: false, stage: 'explore' }
-return { outcome: 'review', stage: 'explore', key: KEY, probe: { args, agentModel: r.agentModel, preloadedSkills: r.preloadedSkills } }
+// One working stage. Throws a stop on null / blocked / escalate.
+async function run(stageName, roleName, prompt, schema, phaseTitle) {
+  const r = await call(stageName, roleName, prompt, schema, phaseTitle)
+  if (!r) throw stop('blocked', { reason: `${stageName}: agent died` })
+  if (r.status === 'blocked') throw stop('blocked', { reason: `${stageName}: ${r.reason}` })
+  if (r.status === 'escalate') throw stop('escalate', { escalation: r.escalation, reason: `${stageName}: ${r.reason}` })
+  if (r.followups) out.followups.push(...r.followups)
+  if (r.commits) out.commits.push(...r.commits)
+  return r
+}
+
+function delivered(r, by) {
+  if (!r || !r.delivery || !r.delivery.ran || r.delivery.exitCode !== 0)
+    throw stop('blocked', { reason: `deliver by ${by} failed: ${(r && r.delivery && r.delivery.detail) || 'not run'}` })
+  out.deliveredBy = by
+  return { ...out, outcome: 'delivered', stage: 'deliver' }
+}
+
+async function gate(which, producerRole, ranNow, recordedStage) {
+  const mode = a.gates[which]
+  const applies = ranNow || recordedStage === which                  // F-TL-G01
+  if (!applies || recordedStage === `${which}-review` || mode === 'none') return   // F-TL-G02, G03
+  if (mode === 'escalate')
+    throw stop('review', { stage: `${which}-review`, reviewFile: `${dir()}/${which}.md` })
+  const ph = which === 'research' ? 'Research' : 'Spec'
+  const v = await call(`review-${which}`, 'reviewer', reviewPrompt(which), REVIEW, ph)
+  if (!v) throw stop('blocked', { reason: `${which} review: agent died` })
+  if (v.verdict === 'escalate') throw stop('escalate', { escalation: v.escalation, reason: `${which} review: ${v.summary}` })
+  if (v.verdict === 'revise') await run(which, producerRole, revisePrompt(which, v.findings), STAGE, ph)
+}
+
+async function runTests(mode) {
+  const r = await call('run-tests', 'test-runner', runTestsPrompt(mode), RUN_TESTS, 'Test')
+  if (!r) throw stop('blocked', { reason: 'run-tests: agent died' })
+  out.evidence.tests = { by: 'test-runner', result: r.result, runs: r.runs }
+  lastReport = r
+  return r
+}
+
+try {
+  // ---- plan (+ brief spec in the same call) ----
+  phase('Plan')
+  const plan = await call('plan', 'lead', planPrompt(a), PLAN, 'Plan')
+  if (!plan) return { ...out, outcome: 'blocked', reason: 'plan: agent died' }
+  KEY = plan.item.id || KEY
+  out.key = KEY
+  out.workDir = dir()
+  out.heldClaim = plan.claimed
+  if (plan.item.claimedByBefore && plan.item.claimedByBefore !== handle()) out.takenOverFrom = plan.item.claimedByBefore
+  if (!plan.claimed) return { ...out, outcome: 'blocked', reason: `plan: ${plan.reason}`, stage: plan.item.stage }
+  if (plan.status === 'blocked') throw stop('blocked', { reason: `plan: ${plan.reason}` })
+  if (plan.missingRecipes.length) throw stop('blocked', { reason: `no test recipe for mode ${plan.missingRecipes.join(', ')}` })
+  const s = plan.slots
+  const recorded = plan.item.stage
+  out.testModes = plan.testModes
+  const tested = plan.testModes.some(m => TESTED.includes(m))
+  out.path = tested ? 'tested' : 'trivial'
+  let ranSpec = false, specRole = 'spec-writer'
+  if (!s.spec && plan.wroteBriefSpec) { s.spec = true; ranSpec = true; specRole = 'lead' }
+
+  // ---- research ----
+  const wantResearch = a.research === 'always' || (a.research === 'lead' && plan.needsResearch)
+  let ranResearch = false
+  if (wantResearch && !s.research) {
+    phase('Research')
+    await run('research', 'researcher', researchPrompt(), STAGE, 'Research')
+    s.research = true; ranResearch = true
+  }
+  await gate('research', 'researcher', ranResearch, recorded)
+  if (a.until === 'research') throw stop('review', { stage: 'research-review', reviewFile: `${dir()}/research.md` })
+
+  // ---- explore ----
+  if (!s.context) {
+    phase('Explore')
+    await run('explore', 'explorer', explorePrompt(), STAGE, 'Explore')
+    s.context = true
+  }
+
+  // ---- spec (full depth; brief was written at plan) ----
+  if (!s.spec) {
+    phase('Spec')
+    const depth = depthFor(a, s)
+    specRole = depth === 'full' ? 'spec-writer' : 'lead'   // 'lead' only when the plan call failed to write it
+    await run('spec', specRole, specPrompt(depth), STAGE, 'Spec')
+    s.spec = true; ranSpec = true
+  }
+  await gate('spec', specRole, ranSpec, recorded)
+  if (a.until === 'spec') throw stop('review', { stage: 'spec-review', reviewFile: `${dir()}/spec.md` })
+
+  // ---- implement (delivers on the trivial path) ----
+  const implDelivers = !tested && a.until === 'end'
+  if (!s.api) {
+    phase('Implement')
+    const impl = await run('implement', 'implementer', implementPrompt(null, implDelivers), IMPLEMENT, 'Implement')
+    out.evidence.build = { by: 'implementer', ...impl.buildGate }
+    s.api = true
+    if (implDelivers) return delivered(impl, 'implementer')
+  }
+  if (a.until === 'implement') throw stop('review', { stage: 'implement', reviewFile: `${dir()}/api.md` })
+  if (!tested) {                                            // api filled by an earlier launch (F-TL-D05)
+    phase('Deliver')
+    const d = await run('deliver', 'implementer', deliverOnlyPrompt('implementer'), IMPLEMENT, 'Deliver')
+    out.evidence.build = { by: 'implementer', ...d.buildGate }
+    return delivered(d, 'implementer')
+  }
+
+  // ---- tests (the runner delivers on pass) ----
+  phase('Test')
+  if (!s.tests) {
+    const wt = await run('write-tests', 'test-writer', writeTestsPrompt(null), WRITE_TESTS, 'Test')
+    out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
+    s.tests = true
+  }
+  if (s.testReport && plan.testReportResult === 'pass') {    // passed in an earlier launch (F-TL-D05)
+    phase('Deliver')
+    return delivered(await runTests('deliver-only'), 'test-runner')
+  }
+  const fromDisk = s.testReport && (plan.testReportResult === 'fail' || plan.testReportResult === 'error')
+  let report = fromDisk ? { result: plan.testReportResult, fromDisk: true } : await runTests('on-pass')
+  while (report.result !== 'pass') {
+    if (out.fixRounds >= MAX_FIX_ROUNDS)
+      throw stop('escalate', { reason: `tests still failing after ${MAX_FIX_ROUNDS} fix rounds`,
+                               escalation: fixLoopEscalation(report) })
+    const c = await call('classify', 'lead', classifyPrompt(), CLASSIFY, 'Test')
+    if (!c) throw stop('blocked', { reason: 'classify: agent died' })
+    classifications.push(c)
+    if (c.cause === 'environment') throw stop('blocked', { reason: `run-tests environment: ${c.rationale}` })
+    if (c.cause === 'unclear') throw stop('escalate', { reason: 'test failure cause unclear', escalation: classifyEscalation(c) })
+    out.fixRounds += 1
+    if (c.cause === 'product-bug') {
+      const impl = await run('implement', 'implementer', implementPrompt(c, false), IMPLEMENT, 'Test')
+      out.evidence.build = { by: 'implementer', ...impl.buildGate }
+    } else {
+      const wt = await run('write-tests', 'test-writer', writeTestsPrompt(c), WRITE_TESTS, 'Test')
+      out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
+    }
+    report = await runTests('on-pass')
+  }
+  return delivered(report, 'test-runner')
+
+} catch (e) {
+  if (!e || !e[STOP]) throw e
+  const { outcome, reason, escalation, reviewFile } = e
+  const cmd = (...rest) => ['anthill', 'backlog', ...rest]
+  if (outcome === 'blocked') {
+    out.controllerCommands.push(cmd('block', KEY, reason))
+    return { ...out, outcome, reason, stage: null }        // the stopping stage stays recorded
+  }
+  const stage = outcome === 'escalate' ? 'escalated' : e.stage
+  out.controllerCommands.push(cmd('stage', KEY, stage, '--by', handle()))
+  return { ...out, outcome, reason, escalation, reviewFile, stage }
+}
+
+// ---- prompt builders: per-run facts only, never a role rule (F-TL-A04) ----
+
+function facts(stage, extra, noStageCommand) {
+  return [
+    `KEY: ${KEY}`,
+    `HANDLE: ${handle()}`,
+    `WORK DIRECTORY: ${dir()}`,
+    `STAGE: ${stage}`,
+    noStageCommand ? `Run no stage command.` : `First command: anthill backlog stage ${KEY} ${stage} --by ${handle()}`,
+    `Inputs: run \`anthill backlog work ${KEY} --json\` and read each slot's \`path\`.`,
+    ...extra,
+  ].join('\n')
+}
+
+function planPrompt(args) {
+  return [
+    `KEY: ${KEY}`,
+    `HANDLE: ${handle()}`,
+    `WORK DIRECTORY: ${dir()}`,
+    `STAGE: plan`,
+    `RESOLVED ARGUMENTS: preset=${args.preset} until=${args.until} specDepth=${args.specDepth} research=${args.research} gates.research=${args.gates.research} gates.spec=${args.gates.spec}`,
+    `Spec depth rule for an empty spec slot: specDepth auto -> full when the requirements or research slot is filled, else brief; specDepth full or brief forces that depth. Write the brief spec only when the spec slot is empty, the depth resolves to brief and until is not research.`,
+    `Follow your plan contract in order: work --init --json, claim, stage plan, copy the slot state, read the item and instructions and bindings, classify the test modes, then the brief spec.`,
+  ].join('\n')
+}
+
+function researchPrompt() {
+  return facts('research', [`Write ${dir()}/research.md.`])
+}
+
+function explorePrompt() {
+  return facts('explore', [
+    `Brief for the explorer: repo = the current working directory. Task = the item, plus the spec when its slot is filled, else the requirements slot.`,
+    `Find, as a numbered list: 1. the files and types the change touches; 2. their entry points, callers and tests; 3. the build and test commands; 4. the docs that cover them.`,
+    `Cap: 900 words.`,
+    `REPORT TO ${dir()}/context.md`,
+  ])
+}
+
+function specPrompt(depth) {
+  return facts('spec', [
+    `Spec depth: ${depth}.`,
+    `Write ${dir()}/spec.md at depth ${depth}.`,
+    depth === 'brief' ? `Also read ${dir()}/context.md (the explorer has run since the plan call).` : `Read research, requirements, context and instructions when filled.`,
+  ])
+}
+
+function implementPrompt(c, deliver) {
+  const lines = [`DELIVER: ${deliver ? 'yes' : 'no'}`]
+  if (c) lines.push(
+    `FIX ROUND ${out.fixRounds}: the lead classified the last test report as a product bug.`,
+    `Lead's instructions: ${c.instructions}`,
+    `Failure observations (fix against the spec; you have no test commands): see the Failures section of ${dir()}/test-report.md.`)
+  return facts('implement', lines)
+}
+
+function deliverOnlyPrompt(role) {
+  return facts('deliver', [
+    `DELIVER: yes`,
+    `MODE: deliver-only. The ${role} slot was filled by an earlier launch. Re-read the stage files, ${role === 'implementer' ? 're-run the build gate and update the Build gate section of api.md, ' : ''}write evidence.md and deliver. Do no other work.`,
+  ])
+}
+
+function writeTestsPrompt(c) {
+  const lines = []
+  if (c) lines.push(
+    `FIX ROUND ${out.fixRounds}: the lead classified the last test report as a test bug.`,
+    `Lead's instructions: ${c.instructions}`,
+    `Edit only the test files listed in ${dir()}/tests.md.`)
+  return facts('write-tests', lines)
+}
+
+function runTestsPrompt(mode) {
+  const lines = [`DELIVER: yes`, `MODE: ${mode}`]
+  lines.push(mode === 'deliver-only'
+    ? `Deliver-only: read the passing ${dir()}/test-report.md, write evidence.md, deliver. Run nothing.`
+    : `Deliver only when your own Result is pass.`)
+  return facts('run-tests', lines)
+}
+
+function classifyPrompt() {
+  return facts('run-tests', [
+    `TASK: classify the failing test report in ${dir()}/test-report.md.`,
+    `Fix rounds so far: ${out.fixRounds} of ${MAX_FIX_ROUNDS}.`,
+  ], true)
+}
+
+function reviewPrompt(which) {
+  return facts(`${which}`, [
+    `TASK: review ${dir()}/${which}.md as the gate for the ${which} stage.`,
+  ], true)
+}
+
+function revisePrompt(which, findings) {
+  return facts(which, [
+    `REVISION: a reviewer returned revise for ${dir()}/${which}.md. Apply these findings and rewrite the file:`,
+    ...findings.map((f, i) => `${i + 1}. issue: ${f.issue} / fix: ${f.fix}`),
+  ])
+}
+
+function fixLoopEscalation(report) {
+  return {
+    question: `Tests still fail after ${MAX_FIX_ROUNDS} fix rounds on ${KEY}. How should the item proceed?`,
+    context: `Last report result: ${report && report.result}. Report: ${dir()}/test-report.md. Classifications: ${classifications.map(c => `${c.cause} (${c.rationale})`).join(' | ') || 'none'}.`,
+    options: [
+      { option: 'Relaunch after the controller reads the report and adjusts the spec or instructions', tradeoff: 'costs another run; addresses a cause the loop could not classify' },
+      { option: 'Block the item and hand it to a person', tradeoff: 'stops automated progress' },
+    ],
+    recommendation: 'Read the report, then relaunch with corrected instructions.',
+  }
+}
+
+function classifyEscalation(c) {
+  return {
+    question: `The cause of the failing tests on ${KEY} is unclear. How should the item proceed?`,
+    context: `The lead's rationale: ${c.rationale}. Instructions it gave: ${c.instructions}. Report: ${dir()}/test-report.md.`,
+    options: [
+      { option: 'Relaunch with the controller\'s own classification in instructions.md', tradeoff: 'needs the controller to read the report' },
+      { option: 'Block the item', tradeoff: 'stops automated progress' },
+    ],
+    recommendation: 'Read the report, write the classification into instructions.md and relaunch.',
+  }
+}
+
+// ---- role contracts (F-TL-A04, F-TL-A05); hoisted ----
+
+function roleContract(role) {
+  const frame = `You are one stage of the Anthill task loop for one backlog item. Your prompt gives the key, the handle task-loop:<KEY>, the work directory and the stage name.
+- First command: \`anthill backlog stage <KEY> <stage> --by task-loop:<KEY>\` (the lead at plan: see the plan contract; a lead classifying or reviewing runs no stage command).
+- Read inputs through \`anthill backlog work <KEY> --json\`: use each slot's \`path\`. Never open \`*.attach\` files.
+- Write only the files your contract names. Run no \`anthill backlog\` verb except \`work\`, \`show\`, \`stage\` and those your contract names. \`block\`, \`close\`, \`release\` and \`approve\` are never yours: a hard stop is a \`blocked\` return, and the controller records it.
+- Never contact the user, never spawn agents, never launch workflows.
+- Return only the structured result. Use \`blocked\` with a reason when you cannot proceed. Use \`escalate\` with the full escalation body (question, context, options with trade-offs, recommendation) when a decision is beyond your authority.`
+  const contracts = {
+    lead: `ROLE: lead. You carry the loop's judgement.
+PLAN (your prompt's STAGE is plan), in this order:
+1. \`anthill backlog work <KEY> --init --json\`: creates the work directory and prints the item's status, stage, claimant, verify and slot state. Report the claimant as item.claimedByBefore and the stage as read, before any write.
+2. Claim: unless the item is already in-progress claimed by task-loop:<KEY> (a relaunch), run \`anthill backlog claim <KEY> --by task-loop:<KEY>\`. The claim succeeds from any status and takes over any held claim. Set claimed true once held. If the claim command fails: claimed false, reason = the CLI message, status blocked, and stop.
+3. \`anthill backlog stage <KEY> plan --by task-loop:<KEY>\`, only when the recorded stage is empty or plan. A recorded research-review, spec-review or other stage stays in place.
+4. Copy each slots.<name>.filled boolean and the test-report result from the JSON into the schema. Copy, never infer.
+5. Read the item (\`anthill backlog show <KEY>\`), instructions.md when filled, and .anthill/task-loop/bindings.md. Classify the test modes into a non-empty set: none = no verify or none; build = only a compile or build check; manual = a human look only; unit, http, unity-play, ui-flow = tested modes. List in missingRecipes each tested mode that bindings has no recipe for. Set needsResearch when the item states open questions that no slot answers.
+6. Brief spec: when the spec slot is empty, the depth resolves to brief and until is not research, run \`anthill backlog stage <KEY> spec --by task-loop:<KEY>\` and write spec.md at depth brief from the item and instructions.md: first line \`# Spec — <KEY>\`, then \`Depth: brief\`, then the headings Goal, Design (approach hints, 1-10 lines), Files (each with one line of intent), Tests (the tests that cover the change and their mode, or "none (trivial path: <reason>)"), Acceptance, How to verify (build gate command; test recipe names from bindings). 10 to 30 lines in total. Name per change the implementation files, the tests and whether it is on the trivial path. Never give the implementer a "run these tests" done check. Set wroteBriefSpec true; otherwise false.
+SPEC (a separate brief-spec call, STAGE spec): the same brief spec instructions, plus read context.md.
+CLASSIFY (your prompt says TASK: classify): read test-report.md, spec.md, api.md, tests.md and the test files tests.md names. Return the cause (product-bug: the implementation contradicts the spec or acceptance; test-bug: a test contradicts the spec, api.md or acceptance; environment: the run could not execute; unclear) and instructions for the fixing role, stated as what is wrong against the spec, not as code. A failing test that tests.md does not list is outside the run: classify it environment when it also fails without the run's changes (flaky or already broken), otherwise product-bug; never route it to the test-writer.
+Allowed evidence: CLI output you relay.
+Must not: edit code or tests, write any file but spec.md at depth brief, run builds or tests, deliver.`,
+    researcher: `ROLE: researcher. You answer the item's open questions.
+Read the item, instructions.md and requirements.md; investigate code, docs and the web. Write research.md with required headings in order: \`# Research — <KEY>\`, ## Questions (numbered), ## Findings (per question: the answer, with evidence: file:line, doc URL, command output), ## Options (where a question has several answers: options and trade-offs), ## Recommendation (one per question with options), ## Sources.
+Must not: edit tracked files; decide product questions (you recommend).`,
+    explorer: `ROLE: explorer. You produce the codebase fact report, under the worker-explore contract preloaded in your context.
+Your prompt is an explore brief: repo and stack, the task, a numbered list of what to find, a word cap, and a REPORT TO <path> line. Write your report to that one path in the report format (\`# Context — <KEY>\`, one or two sentences on what exists today relative to the item, one numbered section per thing asked for, then a Docs list) and return the structured result.
+Facts only. Write no other file.
+Must not: recommend, edit any other file.`,
+    'spec-writer': `ROLE: spec-writer. You write the full spec.
+Read requirements.md, research.md, context.md, instructions.md and the item (those that are filled). Write spec.md at depth full: \`# Spec — <KEY>\`, \`Depth: full\`, then headings Goal, Design (the design, data shapes, signatures to add or change, edge cases), Files (each file with one line of intent), Tests (the tests that cover the change and their mode, or "none (trivial path: <reason>)"), Acceptance (observable outcomes; copied or expanded from the item), How to verify (build gate command; test recipe names from bindings). Every claim about existing code carries a file:line reference. Name per change the implementation files, the tests and whether it is on the trivial path. Never give the implementer a "run these tests" done check.
+Must not: edit code; decide questions requirements.md leaves open (escalate instead).`,
+    reviewer: `ROLE: reviewer. You are the agent gate. Your prompt names the file under review.
+Read the gated file, the item, requirements.md and instructions.md. Check completeness against the item's acceptance, internal consistency, claims about code (spot-check the file:line references) and, for a spec, that it names per change the implementation files, the tests and the path, and gives the implementer no "run these tests" done check. Return pass; revise with concrete findings (issue and fix); or escalate when the output rests on an undecided product question. You run no stage command.
+Must not: create, edit or delete any file.`,
+    implementer: `ROLE: implementer. You make the change, and deliver on the trivial path.
+Read spec.md and context.md (and, in a fix round, the lead's instructions and the failure observations in your prompt). Implement. Run the build gate from .anthill/task-loop/bindings.md until it passes. Commit path-scoped with the key in the message, per the branch policy in bindings. Write api.md last: \`# API — <KEY>\`, ## Summary (one paragraph), ## Interfaces (per public symbol, endpoint or command: exact signature, behaviour, errors), ## Edge cases, ## Files changed (paths, one line each), ## Commits (hashes, one per line), ## Build gate (command, exit code, last lines of output).
+DELIVER: yes (trivial path only): deliver. Write evidence.md with \`# Evidence — <KEY>\`, \`Path: trivial\`, then ## Build gate (implementer, api.md) and ## Commits, both copied verbatim from api.md; add no claim beyond those copies. Then run \`anthill backlog stage <KEY> deliver --by task-loop:<KEY>\` and \`anthill backlog deliver <KEY> --by task-loop:<KEY> --evidence "<path>: <one line: build exit>" --evidence-file <work directory>/evidence.md\`, and report the deliver exit code in delivery.
+MODE deliver-only: re-run the build gate, update api.md's Build gate section, write evidence.md and deliver; make no other change.
+Allowed evidence: the build gate (command, exit code). Nothing else.
+Must not: create, edit or delete test files or fixtures; run any test suite, test recipe or test runner; claim tests pass; deliver when your prompt says DELIVER: no or on the tested path.`,
+    'test-writer': `ROLE: test-writer. You write the tests.
+Read spec.md (its Tests and Acceptance), api.md, the item's verify and Acceptance, the test recipes in .anthill/task-loop/bindings.md and existing tests for conventions. Write test cases derived from the spec and acceptance, not from the implementation. Run the test compile gate from bindings; commit path-scoped with the key in the message. Write tests.md: \`# Tests — <KEY>\`, ## Cases (numbered: case -> which acceptance line or spec requirement it covers), ## Files (test files created or modified), ## Recipe (test mode(s) and the bindings recipe name(s) the runner uses, with arguments), ## Commits, ## Compile gate (command, exit code, last lines of output).
+In a fix round: edit only the test files listed in this run's tests.md. A failing test that tests.md does not list is outside the run.
+Allowed evidence: the tests compile.
+Must not: read implementation files beyond the signatures api.md lists (you may open a file api.md names to confirm a signature, never to derive expected behaviour); run the tests; edit implementation files; weaken or delete a test this run did not write; deliver.`,
+    'test-runner': `ROLE: test-runner. You run the tests, and deliver on the tested path.
+Read tests.md's Recipe section and the recipes in .anthill/task-loop/bindings.md. Take any lease a recipe names, per .anthill/resources.md; run each recipe; release the lease. Write test-report.md: \`# Test report — <KEY>\`, a blank line, then line 3 exactly \`Result: pass\` or \`Result: fail\` or \`Result: error\` (error = the run could not execute, as distinct from tests that ran and failed), ## Runs (per recipe: command, exit code, passed / failed / skipped counts), ## Failures (per failure: test name, assertion, relevant output excerpt), ## Output (last 80 lines of raw output per run).
+DELIVER: yes and your own Result is pass: deliver. Write evidence.md with \`# Evidence — <KEY>\`, \`Path: tested\`, ## Build gate (implementer, api.md), ## Compile gate (test-writer, tests.md), ## Test results (test-runner: your own Result line and Runs section), ## Commits (from api.md and tests.md); each copied verbatim from its source; add no claim beyond those copies. Then run \`anthill backlog stage <KEY> deliver --by task-loop:<KEY>\` and \`anthill backlog deliver <KEY> --by task-loop:<KEY> --evidence "<path>: <one line: build exit, tests result>" --evidence-file <work directory>/evidence.md\`, and report the deliver exit code in delivery.
+MODE deliver-only: read the passing test-report.md, write evidence.md, deliver; run nothing.
+Allowed evidence: the runs' commands, exit codes, counts, output.
+Must not: edit, create or delete any tracked file (your type's Edit tool is not for this role); retry a failing test to get a pass; diagnose or fix; deliver on fail or error.`,
+  }
+  return `${frame}\n\n${contracts[role]}`
+}
