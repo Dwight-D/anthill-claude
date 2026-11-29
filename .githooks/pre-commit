@@ -1,0 +1,18 @@
+#!/bin/sh
+# Reject staged text files that are not valid UTF-8, and staged changes that
+# add a U+FFFD replacement character (the trace of a lossy re-encoding).
+# Enable once per clone: git config core.hooksPath .githooks
+fffd=$(printf '\357\277\275')
+git diff --cached --numstat --diff-filter=ACM -z | tr '\0' '\n' | while IFS="$(printf '\t')" read -r add del path; do
+  [ "$add" = "-" ] && continue            # binary
+  [ -z "$path" ] && continue
+  if ! git show ":$path" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
+    echo "pre-commit: $path is not valid UTF-8 (written in another codepage?). Rewrite it as UTF-8."
+    echo x >> "${TMPDIR:-/tmp}/precommit-fail.$$"
+  elif git diff --cached -U0 -- "$path" | grep '^+' | grep -q "$fffd"; then
+    echo "pre-commit: $path adds a U+FFFD replacement character (a character was lost in a re-encoding). Restore the original text."
+    echo x >> "${TMPDIR:-/tmp}/precommit-fail.$$"
+  fi
+done
+if [ -f "${TMPDIR:-/tmp}/precommit-fail.$$" ]; then rm -f "${TMPDIR:-/tmp}/precommit-fail.$$"; exit 1; fi
+exit 0

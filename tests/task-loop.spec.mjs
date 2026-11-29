@@ -840,21 +840,7 @@ test('ANT-19: the return value reports models for all roles, overrides applied',
   assert.equal(x.r.models.reviewer, 'opus')
 })
 
-// ---------------------------------------------------------------- ANT-22: shell-write ban and work branch
-
-const NO_SHELL = [/Edit and Write/, /Set-Content/, /Out-File/, /sed -i/, /redirect/i, /encoding/i, /line endings/i]
-
-test('ANT-22: implementer contract: content only via Edit/Write, no shell writes, encoding and line endings kept', async () => {
-  const { calls } = await run(withKey())
-  const p = calls.find(c => c.stage === 'implement').prompt
-  for (const re of NO_SHELL) assert.match(p, re, String(re))
-})
-
-test('ANT-22: test-writer contract: content only via Edit/Write, no shell writes, encoding and line endings kept', async () => {
-  const { calls } = await run(withKey({}), { plan: tested })
-  const p = calls.find(c => c.stage === 'write-tests').prompt
-  for (const re of NO_SHELL) assert.match(p, re, String(re))
-})
+// ---------------------------------------------------------------- ANT-22: work branch
 
 test('ANT-22: implementer contract: create and check out task-loop-<KEY>, confirm it, never commit on main', async () => {
   const { calls } = await run(withKey())

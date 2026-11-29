@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+- task-loop: the role contracts carry no rule about which tool writes files. Encoding is guarded at commit time: `.githooks/pre-commit` rejects staged text that is not valid UTF-8 or that adds a U+FFFD replacement character, and `.gitattributes` normalises line endings to LF. Enable the hook once per clone: `git config core.hooksPath .githooks`.
+
 ## 0.9.0
 
 - task-loop: `models` and `efforts` launch arguments override the role table per run, e.g. `models: { 'spec-writer': 'sonnet' }`; the return value reports the models used.

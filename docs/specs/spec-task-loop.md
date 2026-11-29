@@ -1196,10 +1196,6 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
   It returns the confirmed branch name as `branch` (required string in the
   implementer schema; the script does not validate the name), and the run's
   return value carries it as `branch`.
-- File content changes only through the Edit and Write tools. Bash and
-  PowerShell never write tracked content (no `Set-Content`, `Out-File`,
-  redirection, `tee`, `sed -i`); an existing file keeps its encoding and line
-  endings. The implementer and the test-writer carry this rule.
 - With `DELIVER: yes` (trivial path only): delivers per F-TL-D02 —
   `evidence.md` with `Path: trivial`, the `## Build gate` and `## Commits`
   sections copied from `api.md`, and `## Acceptance checks`. Before writing
