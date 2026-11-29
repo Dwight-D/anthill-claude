@@ -188,9 +188,17 @@ const scan = async ($: Dollar, range: { last: number } | { after: string } | { p
     if ('prompt' in range) {
       texts.push(range.prompt)
     } else {
-      let found = await $.session.messages(range)
-      if ('deny' in found && 'after' in range) found = await $.session.messages({ last: 50 })
-      if ('deny' in found) return
+      // The engine reads the whole transcript (`session.messages()` takes no range); the window is cut here.
+      const all = await $.session.messages()
+      if ('deny' in all) return
+      let found = all
+      if ('after' in range) {
+        // An unknown or absent uuid (no uuid on the messages, a reloaded session) falls back to the last 50.
+        const at = all.findIndex(m => m.uuid === range.after)
+        found = at < 0 ? all.slice(-50) : all.slice(at + 1)
+      } else {
+        found = all.slice(-range.last)
+      }
       for (const m of found) if (m.role === 'user' || m.role === 'assistant') texts.push(m.text)
       const uuid = found.at(-1)?.uuid
       if (uuid) lastSeenUuid = uuid
