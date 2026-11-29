@@ -16,6 +16,7 @@ export type Item = {
   value?: string
   workstream?: string
   status?: string
+  stage?: string
   dispatch?: string
   disposition?: string
   priority?: string
@@ -123,6 +124,7 @@ export const toRow = (item: Item, sessions: readonly SessionRecord[], nowMs: num
     title: str(item.title),
     summary: str(item.summary) || str(item.value) || str(item.title),
     status: str(item.status),
+    stage: str(item.stage),
     dispatch: str(item.dispatch),
     disposition: str(item.disposition),
     workstream: str(item.workstream),

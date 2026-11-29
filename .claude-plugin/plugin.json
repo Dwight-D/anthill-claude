@@ -1,7 +1,7 @@
 {
   "name": "anthill-claude",
-  "version": "0.7.0",
-  "description": "Claude Code mods for Anthill sessions: UI, hooks, and other Claude-side behavior. Currently: message timestamps, language sanitization, session-to-item correlation, the Now pane with key chips and /ant, Spark node chips for ¤sp:n mentions. Also installs the explore and worker-explore skills (cheap haiku codebase discovery), and the task-loop workflow's explorer role agent (wave 1 probe).",
+  "version": "0.8.0",
+  "description": "Claude Code mods for Anthill sessions: UI, hooks, and other Claude-side behavior. Currently: message timestamps, language sanitization, session-to-item correlation, the Now pane with key chips and /ant, Spark node chips for ¤sp:n mentions. Also installs the explore and worker-explore skills (cheap haiku codebase discovery), the task-loop workflow, and its agent types (thinker, coder, researcher, explorer, frontend-tester, sheets).",
   "author": {
     "name": "Max"
   },

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0
+
+- task-loop: `workflows/task-loop.js` carries one backlog item through plan, research, explore, spec, implement, write-tests and run-tests to delivery, one fresh role agent per stage (lead, researcher, explorer, spec-writer, reviewer, implementer, test-writer, test-runner). Presets `build`, `spec`, `research`, `full`; gates `none` / `agent` / `escalate`; a fix loop of at most 2 rounds; delivery by the last working agent; terminal writes other than delivery returned to the controller as `controllerCommands`. Launched as `anthill-claude:task-loop` with an `args` object. Needs `anthill` 0.3.0 or newer (`stage`, `attach`, `work`). Spec `docs/specs/spec-task-loop.md`.
+- agents: `thinker`, `coder`, `researcher`, `frontend-tester` and `sheets` tool-profile types; `explorer` reduced to the type frame (its contract is in the workflow).
+- now-pane: a row shows `<status> · <stage>` when the item carries a task-loop stage.
+
 ## 0.7.0
 
 - task-loop (wave 1 probe): `workflows/task-loop.js` v0 resolves `args` and runs one `anthill-claude:explorer` agent that writes `.anthill/backlog/work/<KEY>/context.md`, returning `{outcome: 'review', stage: 'explore', probe}`; `agents/explorer.md` (haiku, `worker-explore` preloaded); `worker-explore` accepts a `REPORT TO <path>` line naming the one file the explorer may write. Spec `docs/specs/spec-task-loop.md` §8.
