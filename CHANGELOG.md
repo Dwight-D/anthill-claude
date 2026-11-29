@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- task-loop: the delivering agent (the implementer on the trivial path, the test-runner on the tested path) runs every evidence command or check the item's `## Acceptance` names and records each (command, exit code, last lines) in `evidence.md` under `## Acceptance checks` and in the return value as `evidence.acceptance = { by, checks }`. A failing check is a failed stage: the trivial path returns blocked with the check as reason; the tested path's report is `Result: fail` and enters the fix loop. No new stage or agent. Spec F-TL-D06.
+
 ## 0.8.0
 
 - task-loop: `workflows/task-loop.js` carries one backlog item through plan, research, explore, spec, implement, write-tests and run-tests to delivery, one fresh role agent per stage (lead, researcher, explorer, spec-writer, reviewer, implementer, test-writer, test-runner). Presets `build`, `spec`, `research`, `full`; gates `none` / `agent` / `escalate`; a fix loop of at most 2 rounds; delivery by the last working agent; terminal writes other than delivery returned to the controller as `controllerCommands`. Launched as `anthill-claude:task-loop` with an `args` object. Needs `anthill` 0.3.0 or newer (`stage`, `attach`, `work`). Spec `docs/specs/spec-task-loop.md`.

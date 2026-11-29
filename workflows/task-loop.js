@@ -17,6 +17,8 @@ const GATE = { type: 'object', required: ['command', 'exitCode'],
   properties: { command: STR, exitCode: { type: 'integer' }, tail: STR } }
 const DELIVERY = { type: 'object', required: ['ran', 'exitCode'],
   properties: { ran: BOOL, exitCode: { type: 'integer' }, detail: STR } }
+const CHECK = { type: 'object', required: ['check', 'command', 'exitCode', 'passed'],
+  properties: { check: STR, command: STR, exitCode: { type: 'integer' }, passed: BOOL, tail: STR } }
 const ESCALATION = { type: 'object', required: ['question', 'context', 'options', 'recommendation'],
   properties: {
     question: STR, context: STR, recommendation: STR,
@@ -59,7 +61,8 @@ const REVIEW = { type: 'object', required: ['verdict', 'findings', 'summary'],
 const IMPLEMENT = { type: 'object', required: ['status', 'reason', 'summary', 'buildGate', 'commits'],
   properties: { status: { enum: ['done', 'blocked', 'escalate'] }, reason: STR, summary: STR,
     buildGate: GATE, commits: { type: 'array', items: STR }, escalation: ESCALATION,
-    delivery: DELIVERY, followups: { type: 'array', items: STR } } }
+    delivery: DELIVERY, followups: { type: 'array', items: STR },
+    acceptanceChecks: { type: 'array', items: CHECK } } }
 
 const WRITE_TESTS = { type: 'object', required: ['status', 'reason', 'summary', 'compileGate', 'files', 'commits'],
   properties: { status: { enum: ['done', 'blocked', 'escalate'] }, reason: STR, summary: STR,
@@ -71,7 +74,7 @@ const RUN_TESTS = { type: 'object', required: ['result', 'summary', 'runs'],
     runs: { type: 'array', items: { type: 'object', required: ['recipe', 'command', 'exitCode', 'passed', 'failed'],
       properties: { recipe: STR, command: STR, exitCode: { type: 'integer' },
                     passed: { type: 'integer' }, failed: { type: 'integer' }, skipped: { type: 'integer' } } } },
-    delivery: DELIVERY } }
+    delivery: DELIVERY, acceptanceChecks: { type: 'array', items: CHECK } } }
 
 const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instructions'],
   properties: { cause: { enum: ['product-bug', 'test-bug', 'environment', 'unclear'] },
@@ -132,6 +135,13 @@ const dir = () => `.anthill/backlog/work/${KEY}`
 const STOP = Symbol('stop')
 const stop = (outcome, fields) => ({ [STOP]: true, outcome, ...fields })
 
+// F-TL-D06: the first acceptance check that did not pass, or undefined
+const failedCheck = r => ((r && Array.isArray(r.acceptanceChecks)) ? r.acceptanceChecks : []).find(c => c.passed !== true)
+const checkLine = c => `${c.check}: ${c.command} (exit ${c.exitCode})`
+function recordChecks(r, by) {
+  if (r && Array.isArray(r.acceptanceChecks)) out.evidence.acceptance = { by, checks: r.acceptanceChecks }
+}
+
 async function call(stageName, roleName, facts, schema, phaseTitle) {
   out.agents += 1
   const spec = ROLES[roleName]
@@ -147,6 +157,7 @@ async function call(stageName, roleName, facts, schema, phaseTitle) {
 async function run(stageName, roleName, prompt, schema, phaseTitle) {
   const r = await call(stageName, roleName, prompt, schema, phaseTitle)
   if (!r) throw stop('blocked', { reason: `${stageName}: agent died` })
+  if (roleName === 'implementer' && out.path === 'trivial') recordChecks(r, 'implementer')
   if (r.status === 'blocked') throw stop('blocked', { reason: `${stageName}: ${r.reason}` })
   if (r.status === 'escalate') throw stop('escalate', { escalation: r.escalation, reason: `${stageName}: ${r.reason}` })
   if (r.followups) out.followups.push(...r.followups)
@@ -155,6 +166,8 @@ async function run(stageName, roleName, prompt, schema, phaseTitle) {
 }
 
 function delivered(r, by) {
+  const f = failedCheck(r)
+  if (f) throw stop('blocked', { reason: `acceptance check failed: ${checkLine(f)}` })
   if (!r || !r.delivery || !r.delivery.ran || r.delivery.exitCode !== 0)
     throw stop('blocked', { reason: `deliver by ${by} failed: ${(r && r.delivery && r.delivery.detail) || 'not run'}` })
   out.deliveredBy = by
@@ -175,9 +188,11 @@ async function gate(which, producerRole, ranNow, recordedStage) {
 }
 
 async function runTests(mode) {
-  const r = await call('run-tests', 'test-runner', runTestsPrompt(mode), RUN_TESTS, 'Test')
+  let r = await call('run-tests', 'test-runner', runTestsPrompt(mode), RUN_TESTS, 'Test')
   if (!r) throw stop('blocked', { reason: 'run-tests: agent died' })
+  if (r.result === 'pass' && failedCheck(r)) r = { ...r, result: 'fail' }
   out.evidence.tests = { by: 'test-runner', result: r.result, runs: r.runs }
+  recordChecks(r, 'test-runner')
   lastReport = r
   return r
 }
@@ -439,7 +454,7 @@ PLAN (your prompt's STAGE is plan), in this order:
 5. Read the item (\`anthill backlog show <KEY>\`), instructions.md when filled, and .anthill/task-loop/bindings.md. Classify the test modes into a non-empty set: none = no verify or none; build = only a compile or build check; manual = a human look only; unit, http, unity-play, ui-flow = tested modes. List in missingRecipes each tested mode that bindings has no recipe for. Set needsResearch when the item states open questions that no slot answers.
 6. Brief spec: when the spec slot is empty, the depth resolves to brief and until is not research, run \`anthill backlog stage <KEY> spec --by task-loop:<KEY>\` and write spec.md at depth brief from the item and instructions.md: first line \`# Spec — <KEY>\`, then \`Depth: brief\`, then the headings Goal, Design (approach hints, 1-10 lines), Files (each with one line of intent), Tests (the tests that cover the change and their mode, or "none (trivial path: <reason>)"), Acceptance, How to verify (build gate command; test recipe names from bindings). 10 to 30 lines in total. Name per change the implementation files, the tests and whether it is on the trivial path. Never give the implementer a "run these tests" done check. Set wroteBriefSpec true; otherwise false.
 SPEC (a separate brief-spec call, STAGE spec): the same brief spec instructions, plus read context.md.
-CLASSIFY (your prompt says TASK: classify): read test-report.md, spec.md, api.md, tests.md and the test files tests.md names. Return the cause (product-bug: the implementation contradicts the spec or acceptance; test-bug: a test contradicts the spec, api.md or acceptance; environment: the run could not execute; unclear) and instructions for the fixing role, stated as what is wrong against the spec, not as code. A failing test that tests.md does not list is outside the run: classify it environment when it also fails without the run's changes (flaky or already broken), otherwise product-bug; never route it to the test-writer.
+CLASSIFY (your prompt says TASK: classify): read test-report.md, spec.md, api.md, tests.md and the test files tests.md names. Return the cause (product-bug: the implementation contradicts the spec or acceptance; test-bug: a test contradicts the spec, api.md or acceptance; environment: the run could not execute; unclear) and instructions for the fixing role, stated as what is wrong against the spec, not as code. A failing test that tests.md does not list is outside the run: classify it environment when it also fails without the run's changes (flaky or already broken), otherwise product-bug; never route it to the test-writer. A failing acceptance check is never a test-bug: classify it product-bug, environment (it could not execute) or unclear.
 Allowed evidence: CLI output you relay.
 Must not: edit code or tests, write any file but spec.md at depth brief, run builds or tests, deliver.`,
     researcher: `ROLE: researcher. You answer the item's open questions.
@@ -457,9 +472,10 @@ Read the gated file, the item, requirements.md and instructions.md. Check comple
 Must not: create, edit or delete any file.`,
     implementer: `ROLE: implementer. You make the change, and deliver on the trivial path.
 Read spec.md and context.md (and, in a fix round, the lead's instructions and the failure observations in your prompt). Implement. Run the build gate from .anthill/task-loop/bindings.md until it passes. Commit path-scoped with the key in the message, per the branch policy in bindings. Write api.md last: \`# API — <KEY>\`, ## Summary (one paragraph), ## Interfaces (per public symbol, endpoint or command: exact signature, behaviour, errors), ## Edge cases, ## Files changed (paths, one line each), ## Commits (hashes, one per line), ## Build gate (command, exit code, last lines of output).
-DELIVER: yes (trivial path only): deliver. Write evidence.md with \`# Evidence — <KEY>\`, \`Path: trivial\`, then ## Build gate (implementer, api.md) and ## Commits, both copied verbatim from api.md; add no claim beyond those copies. Then run \`anthill backlog stage <KEY> deliver --by task-loop:<KEY>\` and \`anthill backlog deliver <KEY> --by task-loop:<KEY> --evidence "<path>: <one line: build exit>" --evidence-file <work directory>/evidence.md\`, and report the deliver exit code in delivery.
-MODE deliver-only: re-run the build gate, update api.md's Build gate section, write evidence.md and deliver; make no other change.
-Allowed evidence: the build gate (command, exit code). Nothing else.
+DELIVER: yes (trivial path only): deliver. After the build gate passes and the commits, and before writing api.md, run the acceptance checks: read the item's ## Acceptance (\`anthill backlog show <KEY>\`), identify every evidence command or check it names (a named check without a literal command becomes the command that performs it), run each, and report each in acceptanceChecks (check = the acceptance wording, command, exitCode, passed, tail = last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). A failing check is fixed against the spec and re-run, like the build gate. A check that still fails or cannot run: return blocked with reason "acceptance check failed: <check>: <command> (exit <code>)", write no api.md, do not deliver. A check that is a test suite, test recipe or test runner is not yours: return blocked with reason "acceptance check is a test on the trivial path: <check>". All checks pass, or none named: write api.md, then evidence.md with \`# Evidence — <KEY>\`, \`Path: trivial\`, then ## Build gate (implementer, api.md) and ## Commits, both copied verbatim from api.md, and ## Acceptance checks (one entry per check: check, command, exit code, last lines; or the line "none named"); add no other claim. Then run \`anthill backlog stage <KEY> deliver --by task-loop:<KEY>\` and \`anthill backlog deliver <KEY> --by task-loop:<KEY> --evidence "<path>: <one line: build exit, acceptance checks passed/total>" --evidence-file <work directory>/evidence.md\`, and report the deliver exit code in delivery.
+With DELIVER: no, run no acceptance check.
+MODE deliver-only: re-run the build gate and the acceptance checks (no fixing), update api.md's Build gate section, write evidence.md and deliver; a check that does not pass returns blocked as above; make no other change.
+Allowed evidence: the build gate (command, exit code) and, when delivering, the acceptance checks (command, exit code, last lines). Nothing else.
 Must not: create, edit or delete test files or fixtures; run any test suite, test recipe or test runner; claim tests pass; deliver when your prompt says DELIVER: no or on the tested path.`,
     'test-writer': `ROLE: test-writer. You write the tests.
 Read spec.md (its Tests and Acceptance), api.md, the item's verify and Acceptance, the test recipes in .anthill/task-loop/bindings.md and existing tests for conventions. Write test cases derived from the spec and acceptance, not from the implementation. Run the test compile gate from bindings; commit path-scoped with the key in the message. Write tests.md: \`# Tests — <KEY>\`, ## Cases (numbered: case -> which acceptance line or spec requirement it covers), ## Files (test files created or modified), ## Recipe (test mode(s) and the bindings recipe name(s) the runner uses, with arguments), ## Commits, ## Compile gate (command, exit code, last lines of output).
@@ -467,11 +483,11 @@ In a fix round: edit only the test files listed in this run's tests.md. A failin
 Allowed evidence: the tests compile.
 Must not: read implementation files beyond the signatures api.md lists (you may open a file api.md names to confirm a signature, never to derive expected behaviour); run the tests; edit implementation files; weaken or delete a test this run did not write; deliver.`,
     'test-runner': `ROLE: test-runner. You run the tests, and deliver on the tested path.
-Read tests.md's Recipe section and the recipes in .anthill/task-loop/bindings.md. Take any lease a recipe names, per .anthill/resources.md; run each recipe; release the lease. Write test-report.md: \`# Test report — <KEY>\`, a blank line, then line 3 exactly \`Result: pass\` or \`Result: fail\` or \`Result: error\` (error = the run could not execute, as distinct from tests that ran and failed), ## Runs (per recipe: command, exit code, passed / failed / skipped counts), ## Failures (per failure: test name, assertion, relevant output excerpt), ## Output (last 80 lines of raw output per run).
-DELIVER: yes and your own Result is pass: deliver. Write evidence.md with \`# Evidence — <KEY>\`, \`Path: tested\`, ## Build gate (implementer, api.md), ## Compile gate (test-writer, tests.md), ## Test results (test-runner: your own Result line and Runs section), ## Commits (from api.md and tests.md); each copied verbatim from its source; add no claim beyond those copies. Then run \`anthill backlog stage <KEY> deliver --by task-loop:<KEY>\` and \`anthill backlog deliver <KEY> --by task-loop:<KEY> --evidence "<path>: <one line: build exit, tests result>" --evidence-file <work directory>/evidence.md\`, and report the deliver exit code in delivery.
-MODE deliver-only: read the passing test-report.md, write evidence.md, deliver; run nothing.
-Allowed evidence: the runs' commands, exit codes, counts, output.
-Must not: edit, create or delete any tracked file (your type's Edit tool is not for this role); retry a failing test to get a pass; diagnose or fix; deliver on fail or error.`,
+Read tests.md's Recipe section, the recipes in .anthill/task-loop/bindings.md and the item's ## Acceptance (\`anthill backlog show <KEY>\`). Take any lease a recipe names, per .anthill/resources.md; run each recipe; release the lease. Then run the acceptance checks: identify every evidence command or check the item's ## Acceptance names (a named check without a literal command becomes the command that performs it), run each, and report each in acceptanceChecks (check = the acceptance wording, command, exitCode, passed, tail = last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). A check whose command is a recipe run already recorded in this report is recorded from that run, not run again. A check that is a test is yours to run. Write test-report.md: \`# Test report — <KEY>\`, a blank line, then line 3 exactly \`Result: pass\` or \`Result: fail\` or \`Result: error\` (error = the run could not execute, as distinct from tests that ran and failed). Result is pass only when every run and every acceptance check passed. A failing acceptance check makes the Result fail.; an acceptance check that could not execute makes it error, ## Runs (per recipe: command, exit code, passed / failed / skipped counts), ## Acceptance checks (per check: check, command, exit code, last lines; or "none named"), ## Failures (per failure: test name, assertion, relevant output excerpt; each failing acceptance check too: check wording, expected outcome vs exit code, output excerpt), ## Output (last 80 lines of raw output per run).
+DELIVER: yes and your own Result is pass: deliver. Write evidence.md with \`# Evidence — <KEY>\`, \`Path: tested\`, ## Build gate (implementer, api.md), ## Compile gate (test-writer, tests.md), ## Test results (test-runner: your own Result line and Runs section), ## Acceptance checks (test-runner, test-report.md), ## Commits (from api.md and tests.md); each copied verbatim from its source; add no claim beyond those copies. Then run \`anthill backlog stage <KEY> deliver --by task-loop:<KEY>\` and \`anthill backlog deliver <KEY> --by task-loop:<KEY> --evidence "<path>: <one line: build exit, tests result, acceptance checks passed/total>" --evidence-file <work directory>/evidence.md\`, and report the deliver exit code in delivery.
+MODE deliver-only: read the passing test-report.md, copy its ## Acceptance checks section into evidence.md and its entries into acceptanceChecks, write evidence.md, deliver; run nothing. A report without an ## Acceptance checks section: do not deliver; return delivery { ran: false, exitCode: 1, detail: "test-report.md has no Acceptance checks section" }.
+Allowed evidence: the runs' and acceptance checks' commands, exit codes, counts, output.
+Must not: edit, create or delete any tracked file (your type's Edit tool is not for this role); retry a failing test or acceptance check to get a pass; diagnose or fix; deliver on fail or error.`,
   }
   return `${frame}\n\n${contracts[role]}`
 }
