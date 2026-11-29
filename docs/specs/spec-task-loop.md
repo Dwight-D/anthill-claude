@@ -489,6 +489,13 @@ its reviser on `revise` is the lead.
 - **F-TL-F05** The fix rounds' implementer never receives test commands; it
   receives the failing test names and assertion excerpts as observations to
   fix against the spec.
+- **F-TL-F06** A fix round's test-writer edits only test files listed in
+  this run's `tests.md`. A failing test that `tests.md` does not list is
+  outside the run: the lead classifies it `environment` when it also fails
+  without the run's changes (a flaky or already-broken test), otherwise
+  `product-bug`. No role weakens or deletes a test the run did not write;
+  the lead's classification prompt and the test-writer's role prompt both
+  state this.
 
 ### 3.8 Hard stops and terminal writes
 
