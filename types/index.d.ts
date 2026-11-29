@@ -13,6 +13,8 @@ export type Row = {
   title: string
   summary: string
   status: string
+  /** The task-loop stage the item is in (`implement`, `spec-review`, ...); empty when unset. */
+  stage: string
   dispatch: string
   disposition: string
   workstream: string

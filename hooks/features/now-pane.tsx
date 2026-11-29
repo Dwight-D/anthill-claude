@@ -290,7 +290,7 @@ export const nowPane: Register = on => {
           <Box key={`row:${r.key}`} flexDirection="column" hover={{ scope: `now:${r.key}` }}>
             <Box flexDirection="row" gap={1}>
               <Button key={`open:${r.key}`} plain label={r.key} hotkey={rowHotkey(offset + i)} onPress={() => void select($, r.key)} />
-              <Text color={pillColor(r.status)}>{r.status}</Text>
+              <Text color={pillColor(r.status)}>{r.stage ? `${r.status} · ${r.stage}` : r.status}</Text>
               <Text>{r.claimedBy || 'unclaimed'}</Text>
               {!inline && r.session8 && <Text dimColor>{r.session8}</Text>}
               <Text dimColor>{formatAge(r.ageMs)}</Text>
@@ -318,7 +318,7 @@ export const nowPane: Register = on => {
           {[...state.rows, ...state.validation].map((r, i) => (
             <Box key={`row:${r.key}`} flexDirection="row" gap={1}>
               <Button key={`open:${r.key}`} plain label={r.key} hotkey={rowHotkey(i)} onPress={() => void select($, r.key)} />
-              <Text color={pillColor(r.status)}>{r.status}</Text>
+              <Text color={pillColor(r.status)}>{r.stage ? `${r.status} · ${r.stage}` : r.status}</Text>
               <Text>{r.claimedBy || 'unclaimed'}</Text>
               <Text dimColor>{formatAge(r.ageMs)}</Text>
               <Text dimColor>{truncate(r.summary, Math.max(10, columns - 40))}</Text>
