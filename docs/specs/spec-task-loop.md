@@ -635,7 +635,7 @@ const REVIEW = { type: 'object', required: ['verdict', 'findings', 'summary'],
       properties: { issue: STR, fix: STR } } },
     escalation: ESCALATION } }
 
-const IMPLEMENT = { type: 'object', required: ['status', 'reason', 'summary', 'buildGate', 'commits'],
+const IMPLEMENT = { type: 'object', required: ['status', 'reason', 'summary', 'buildGate', 'commits', 'delivery'],
   properties: { status: { enum: ['done', 'blocked', 'escalate'] }, reason: STR, summary: STR,
     buildGate: GATE, commits: { type: 'array', items: STR }, escalation: ESCALATION,
     delivery: DELIVERY, followups: { type: 'array', items: STR },
@@ -646,7 +646,7 @@ const WRITE_TESTS = { type: 'object', required: ['status', 'reason', 'summary', 
     compileGate: GATE, files: { type: 'array', items: STR }, commits: { type: 'array', items: STR },
     escalation: ESCALATION } }
 
-const RUN_TESTS = { type: 'object', required: ['result', 'summary', 'runs'],
+const RUN_TESTS = { type: 'object', required: ['result', 'summary', 'runs', 'delivery'],
   properties: { result: { enum: ['pass', 'fail', 'error'] }, summary: STR,
     runs: { type: 'array', items: { type: 'object', required: ['recipe', 'command', 'exitCode', 'passed', 'failed'],
       properties: { recipe: STR, command: STR, exitCode: { type: 'integer' },
