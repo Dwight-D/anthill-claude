@@ -4,7 +4,7 @@
 **Repos:** `anthill-claude` (workflow + role agents), `anthill-cli` (stage field, work directory verbs), `anthill-fw` (`delegate` skill, supervisor edits, templates)
 **Plugin version:** 0.7.0 (wave 1), 0.8.0 (wave 5)
 **Backlog item:** ANT-11 (GitHub `Dwight-D/anthill#8`)
-**Status:** Specified 2026-11-29, not implemented.
+**Status:** Specified 2026-11-29. Wave 1 released (plugin 0.7.0), verification pending; waves 2–6 not implemented.
 **Design record:** `.anthill/supervisor/scratchpad/2026-11-29-task-loop-design.md` in the Anthill parent installation (findings F1–F11, decisions D1–D5, probes P1–P4).
 
 The task loop carries ONE backlog item from its starting point to delivery.
@@ -37,21 +37,23 @@ changelogs cite them.
 | **work directory** | `.anthill/backlog/work/<KEY>/` — the item's per-run durable state: one file per slot, plus history. Untracked runtime state (§2.1). |
 | **slot** | A named stage output in the work directory (`research`, `requirements`, `instructions`, `context`, `spec`, `api`, `tests`, `test-report`). A slot is **filled** when its file exists and is non-empty, or when an attachment pointer names an existing file. A filled slot means its stage is done; the loop runs only stages whose slot is empty. |
 | **attachment** | A slot filled by pointing at an existing document instead of a copy (`anthill backlog attach`), stored as a pointer file `<slot>.attach`. |
-| **stage** | One step of the loop, run by one fresh agent: `plan`, `research`, `explore`, `spec`, `implement`, `write-tests`, `run-tests`, `deliver`. The item's current stage is the `stage` frontmatter field (§5.1). |
-| **role** | The fixed contract an agent works under: `lead`, `researcher`, `explorer`, `spec-writer`, `reviewer`, `implementer`, `test-writer`, `test-runner`, `deliverer`. Each is one plugin agent definition (§4). |
+| **stage** | One step of the loop: `plan`, `research`, `explore`, `spec`, `implement`, `write-tests`, `run-tests`, `deliver`. Each stage is run by one agent call; two stages share a call where §1.4 says so (plan with a brief spec; delivery with the last working stage). The item's current stage is the `stage` frontmatter field (§5.1). |
+| **role** | The fixed contract an agent works under: `lead`, `researcher`, `explorer`, `spec-writer`, `reviewer`, `implementer`, `test-writer`, `test-runner`. Each is one plugin agent definition (§4). |
 | **gate** | A checkpoint after `research` and after `spec`, set per launch to `none`, `agent` or `escalate` (§3.6). |
 | **preset** | A named argument set for a common entry point: `research`, `spec`, `build`, `full` (§3.2). |
-| **lead** | The role that makes the loop's judgement calls: it reads the item and the CLI's slot state at `plan`, writes a brief spec on the small-task path, and classifies test failures in the fix loop. It never implements, writes tests or runs tests. |
+| **lead** | The role that makes the loop's judgement calls: it reads the item and the CLI's slot state at `plan` and, in the same call, writes the brief spec on the small-task path; it classifies test failures in the fix loop. It never implements, writes tests or runs tests. |
 | **test mode** | The kind of test the item's `verify` calls for: `none`, `build`, `manual`, `unit`, `http`, `unity-play`, `ui-flow`. The last four are **tested** modes; the first three put the item on the trivial path (§3.5). |
-| **trivial path** | An item whose test modes are all untested: the loop runs implement then deliver, with the build gate as evidence, and no test stages. |
+| **trivial path** | An item whose test modes are all untested: the implementer implements and delivers, with the build gate as evidence; no test stages run. |
+| **delivering agent** | The last working agent of a run, which also executes delivery (§3.9): the test-runner on the tested path, the implementer on the trivial path. |
 | **controller** | The session that launched the run — normally the supervisor. It owns `close`, `approve`, `release` and every decision the run escalates. |
 | **handle** | The claim handle the loop uses for the item: `task-loop:<KEY>` (`task-loop:ANT-11`). |
 
 ### 1.2 Invariants
 
-- **F-TL-I01 One stage, one fresh agent, one role.** Every stage is one
-  `agent()` call with `agentType` set to the role's plugin agent. No agent
-  carries two roles; no stage reuses an earlier agent's context.
+- **F-TL-I01 One agent call, one fresh agent, one role.** Every agent call
+  is one `agent()` with `agentType` set to the role's plugin agent. No agent
+  carries two roles and no call reuses an earlier agent's context. A call may
+  complete two adjacent steps of the same role (§1.4).
 - **F-TL-I02 The implementer never writes or runs tests.** It produces code,
   `api.md` and build-gate evidence. Test files, test runs and test fixtures
   are outside its contract, including edits to existing tests.
@@ -59,10 +61,13 @@ changelogs cite them.
   the tests.** It works from `spec.md`, `api.md`, the item's `verify` and
   `## Acceptance`; its evidence is that the tests compile.
 - **F-TL-I04 The test runner changes no tracked file.** It runs the recipe
-  from bindings and writes `test-report.md` only.
+  from bindings and writes `test-report.md` and, when it delivers,
+  `evidence.md` — both in the untracked work directory.
 - **F-TL-I05 Evidence for a tested item comes from the runner.** The pass /
   fail evidence delivered for an item with a tested mode is the runner's
-  `test-report.md`; no other role's claim of passing tests counts.
+  `test-report.md`, and the runner is the agent that delivers it; no other
+  role's claim of passing tests counts, and the implementer never delivers a
+  tested item.
 - **F-TL-I06 Slot state never passes through free text.** The CLI computes
   it (`anthill backlog work <KEY> --json`, §5.4); the plan stage copies it
   into a schema of one boolean per slot (probe P3 in the design record: a
@@ -76,8 +81,10 @@ changelogs cite them.
   disables the test stages. The trivial path follows only from the item's
   `verify`, which triage sets (issue 8 §2).
 - **F-TL-I09 One terminal transition per run.** Each run ends in exactly one
-  of: item delivered, item blocked, item left `in-progress` with a review or
-  escalated stage, or item untouched (the run never held the claim).
+  of: item delivered (by the delivering agent), item to be blocked, item left
+  `in-progress` with a review or escalated stage (the last two written by the
+  controller from `controllerCommands`, F-TL-H03), or item untouched (the run
+  never held the claim).
 
 ### 1.3 Platform facts the design relies on
 
@@ -106,6 +113,35 @@ verified 2026-11-29) and probes:
   `args` from a skill, and resolving a plugin agent as `agentType` inside a
   workflow. Wave 1 (§8) exists to verify both before anything depends on
   them.
+
+### 1.4 Cost
+
+Each agent start costs about 35–40k tokens before the agent does any work
+(measured 2026-11-29: system prompt, CLAUDE.md files, tool and skill
+definitions). The loop therefore merges steps that one role can do in one
+call:
+
+- The plan call of the lead also writes the brief spec when the spec depth
+  resolves to `brief`. A `full` spec is a separate spec-writer call.
+- No agent exists only to deliver. The last working agent executes delivery:
+  the test-runner on the tested path (only on `Result: pass`), the
+  implementer on the trivial path.
+- Terminal writes other than delivery (block, review and escalated stages)
+  are returned to the controller as commands (F-TL-H03) instead of costing an
+  agent start.
+
+Resulting agent starts per run:
+
+| Path | Agents | Count |
+|---|---|---|
+| Trivial path, brief spec | lead, explorer, implementer | 3 |
+| Tested path, brief spec, no fix rounds | lead, explorer, implementer, test-writer, test-runner | 5 |
+| Each fix round | + lead (classify), + implementer or test-writer, + test-runner | +3 |
+| Full spec | + spec-writer | +1 |
+| Research | + researcher | +1 |
+| Each `agent` gate that runs | + reviewer (+ the producer once on `revise`) | +1 or +2 |
+
+A slot filled before launch removes its stage's agent from the count.
 
 ---
 
@@ -136,11 +172,11 @@ verified 2026-11-29) and probes:
     requirements.md          controller → spec-writer, reviewer
     research.md              researcher (or attachment) → spec-writer, reviewer, controller
     context.md               explorer → spec-writer, lead, implementer
-    spec.md                  spec-writer | lead | attachment → implementer, test-writer, reviewer
-    api.md                   implementer → test-writer, deliverer
-    tests.md                 test-writer → test-runner, deliverer
-    test-report.md           test-runner → lead (fix loop), deliverer
-    evidence.md              deliverer → `anthill backlog deliver --evidence-file`
+    spec.md                  spec-writer | lead (plan call) | attachment → implementer, test-writer, reviewer, explorer
+    api.md                   implementer → test-writer, delivering agent
+    tests.md                 test-writer → test-runner (delivering agent)
+    test-report.md           test-runner → lead (fix loop), test-runner (delivery)
+    evidence.md              delivering agent (implementer | test-runner) → `anthill backlog deliver --evidence-file`
     spec.attach              (example) pointer file: one line, a repo-relative path
     history/
       test-report.1.md       slot files moved aside by `work --clear`
@@ -159,12 +195,12 @@ inside the loop; the controller may fill any attachable slot before launch.
 | `requirements` | `requirements.md` | controller (interactive planning) | spec-writer, reviewer | yes |
 | `research` | `research.md` | researcher | spec-writer, reviewer, controller | yes |
 | `context` | `context.md` | explorer | spec-writer, lead, implementer | yes |
-| `spec` | `spec.md` | spec-writer (`full`), lead (`brief`) | implementer, test-writer, reviewer | yes |
-| `api` | `api.md` | implementer | test-writer, deliverer | no |
-| `tests` | `tests.md` | test-writer | test-runner, deliverer | no |
-| `test-report` | `test-report.md` | test-runner | lead, deliverer | no |
+| `spec` | `spec.md` | spec-writer (`full`), lead (`brief`, in the plan call) | explorer, implementer, test-writer, reviewer | yes |
+| `api` | `api.md` | implementer | test-writer, delivering agent | no |
+| `tests` | `tests.md` | test-writer | test-runner | no |
+| `test-report` | `test-report.md` | test-runner | lead, test-runner (delivery) | no |
 
-`evidence.md` is not a slot: the deliverer writes it at the end of every
+`evidence.md` is not a slot: the delivering agent (§3.9) writes it at the end of every
 delivering run and it is never read to decide what to skip.
 
 **F-TL-W10 `instructions.md`** — the controller's one-paragraph steer for
@@ -229,8 +265,9 @@ Depth: full | brief
 
 - `full` is written by the spec-writer from `requirements.md`, `research.md`,
   `context.md`, the item and `instructions.md`. No length cap.
-- `brief` is written by the lead from the item, `instructions.md` and
-  `context.md`: 10–30 lines in total. No smart agent runs.
+- `brief` is written by the lead in the plan call, from the item and
+  `instructions.md`: 10–30 lines in total. No smart agent runs. The explorer
+  runs after it and reads it as the task to search for.
 - An attached spec (`spec.attach`) is used as is and need not carry these
   headings; the implementer reads it whole.
 - **F-TL-W15** A spec names, per change, the implementation files, the tests
@@ -277,9 +314,12 @@ Result: pass | fail | error
 `error` means the run could not execute (missing resource, harness crash),
 as distinct from tests that ran and failed.
 
-**F-TL-W19 `evidence.md`** — written by the deliverer, one section per
-producing role, each section copied verbatim from its source slot; the
-deliverer adds no claim of its own.
+**F-TL-W19 `evidence.md`** — written by the delivering agent (the
+test-runner on the tested path, the implementer on the trivial path), one
+section per producing role, each section copied verbatim from its source
+slot; the delivering agent adds no claim beyond those copies. On the tested
+path the `Test results` section is the runner's own report, so the delivering
+evidence is the runner's.
 
 ```
 # Evidence — <KEY>
@@ -322,7 +362,6 @@ Path: trivial | tested
     spec: 'none',
   },
   specDepth: 'auto',             // optional override: auto | full | brief
-  force: false,                  // optional: claim a non-ready triaged item (claim --force)
 }
 ```
 
@@ -330,21 +369,21 @@ Path: trivial | tested
   explicitly given field overrides. An unknown preset, field value or a
   missing key ends the run at once with `outcome: blocked`,
   `reason: "bad args: …"`, without touching the item.
-- **F-TL-L04** `force` is set by the `delegate` skill only when the item is
-  triaged but not ready and the user's mission is its greenlight — the rule
-  the supervisor skill states for hand-written briefs
-  (`anthill-fw/.claude/skills/supervisor/SKILL.md:124-126`). `claim` refuses
-  any item that is not `triaged` or `in-progress` even with `--force`
-  (`anthill-cli/internal/backlog/transitions.go:151-152`), so an untriaged
-  item cannot enter the loop.
+- **F-TL-L04** Any item can enter the loop, in any status, including an
+  untriaged one. The plan stage's `claim` succeeds from every status, needs
+  no `--force` and takes over a claim another handle holds, recording the
+  jump in `## Log` (`anthill-cli/docs/BACKLOG_V2_SPEC.md:134`, rules
+  `:148-170`). Whether launching on an item is right — readiness, the user's
+  greenlight, a live worker holding it — is the controller's decision before
+  launch (`delegate` step 1).
 
 ### 3.2 Presets
 
 | Preset | `until` | Research | Spec depth | Gates (research / spec) | Runs | Typical use |
 |---|---|---|---|---|---|---|
-| `build` (default) | `end` | never | `auto` | `none` / `none` | plan → explore → spec (`brief` if empty) → implement → [write-tests → run-tests → fix loop] → deliver | plan settled, spec written or attached; or a small change with no spec |
+| `build` (default) | `end` | never | `auto` | `none` / `none` | plan (+ `brief` spec if empty) → explore → [`full` spec] → implement → [write-tests → run-tests → fix loop]; delivery by the last agent | plan settled, spec written or attached; or a small change with no spec |
 | `spec` | `spec` | never | `full` | `escalate` / `escalate` | plan → explore → `full` spec → spec gate | requirements settled; hand to the smart spec-writer |
-| `research` | `research` | always | `auto` | `escalate` / `escalate` | plan → research → research gate | open proposals to discuss with the supervisor |
+| `research` | `research` | always | `auto` | `escalate` / `escalate` | plan → research → research gate (no spec is written) | open proposals to discuss with the supervisor |
 | `full` | `end` | lead decides | `full` | `agent` / `agent` | every stage; research when the lead finds an open question | autonomous end-to-end run |
 
 - **F-TL-P01** Default gates: `escalate` for the `research` and `spec`
@@ -356,31 +395,39 @@ Path: trivial | tested
 - **F-TL-P03** `until` names the last stage to run. After that stage (and its
   gate) the run ends with `outcome: review` and the item's stage set to
   `<until>-review` for `research` and `spec`, or `implement` left as is.
-  `until: end` runs through `deliver`.
+  `until: end` runs through delivery.
 
 ### 3.3 Stage order and skip rules
 
 ```
-plan ─► research? ─► [research gate] ─► explore ─► spec ─► [spec gate] ─► implement
-     ─► tested? ─► write-tests ─► run-tests ─► fix loop (≤2 rounds) ─► deliver
+plan (+brief spec) ─► research? ─► [research gate] ─► explore ─► full spec? ─► [spec gate]
+  ─► implement ──(trivial path: implementer delivers)
+  ─► write-tests ─► run-tests ─► fix loop (≤2 rounds) ──(tested path: runner delivers on pass)
 ```
 
 - **F-TL-S01 plan** always runs (lead). It initialises the work directory,
-  claims the item, reads the slot state and classifies the test mode.
+  claims the item, reads the slot state, classifies the test mode and — in
+  the same call — writes the brief spec when the spec slot is empty, the
+  depth resolves to `brief` (F-TL-P02) and `until` is not `research`.
 - **F-TL-S02 research** runs when the `research` slot is empty and the
   preset's research rule says so: `always`; `lead` and the lead's
   `needsResearch` is true; never for `never`.
 - **F-TL-S03 explore** runs when the run continues past `research` and the
   `context` slot is empty.
-- **F-TL-S04 spec** runs when the `spec` slot is empty, at the depth from
-  F-TL-P02: `full` → spec-writer; `brief` → lead.
+- **F-TL-S04 spec** runs as its own call when the `spec` slot is still empty
+  after plan: depth `full` → spec-writer. A `brief` spec the plan call failed
+  to write gets one separate lead call (the same instructions plus
+  `context.md`).
 - **F-TL-S05 implement** runs when the `api` slot is empty.
 - **F-TL-S06 write-tests** runs on the tested path when the `tests` slot is
   empty.
 - **F-TL-S07 run-tests** runs on the tested path unless `test-report` is
   filled with `Result: pass`. A filled report with `fail` or `error` enters
   the fix loop's classification directly.
-- **F-TL-S08 deliver** always runs when the run reaches the end.
+- **F-TL-S08 delivery** is executed by the delivering agent within its
+  working call when the run reaches the end (§3.9): the implementer on the
+  trivial path, the test-runner on `Result: pass` on the tested path. It is
+  not a separate agent, except the deliver-only call of F-TL-D05.
 - **F-TL-S09** Every stage agent's first command is
   `anthill backlog stage <KEY> <stage> --by task-loop:<KEY>`, so the
   backlog shows the running stage.
@@ -399,17 +446,17 @@ plan ─► research? ─► [research gate] ─► explore ─► spec ─► [
 ### 3.5 Test mode and the trivial path
 
 - **F-TL-T01** At plan the lead classifies the item's `verify` and
-  `## Acceptance` into a non-empty set of test modes (enum array, §3.9 PLAN).
+  `## Acceptance` into a non-empty set of test modes (enum array, §3.10 PLAN).
   `none` = no verify or `none`; `build` = only a compile / build check;
   `manual` = a human look only; `unit`, `http`, `unity-play`, `ui-flow` =
   the tested modes.
 - **F-TL-T02** The item is on the **tested path** when any mode is tested;
-  otherwise on the **trivial path**: implement → deliver, evidence = the
-  build gate in `api.md`.
+  otherwise on the **trivial path**: the implementer implements and delivers,
+  evidence = the build gate in `api.md`.
 - **F-TL-T03** A tested mode with no recipe in
   `.anthill/task-loop/bindings.md` ends the run at plan with
-  `outcome: blocked`, reason `no test recipe for mode <m>`; the item is
-  blocked.
+  `outcome: blocked`, reason `no test recipe for mode <m>`; the controller
+  blocks the item from `controllerCommands`.
 
 ### 3.6 Gates
 
@@ -419,7 +466,8 @@ plan ─► research? ─► [research gate] ─► explore ─► spec ─► [
 | `agent` | The reviewer checks the stage output against the item, `requirements.md` and `instructions.md`. `pass` → continue. `revise` → the producing role runs once more with the findings, then the loop continues without a second review. `escalate` → the run ends with `outcome: escalate`. |
 | `escalate` | An upward escalation. The run ends with `outcome: review`; the item's stage becomes `research-review` or `spec-review`; the result names the file to review. The controller reads it, summarises it and recommends to the user, applies any changes to the file, and relaunches on the user's say-so or on authority the user has granted (`delegate`, §6.1). The relaunch continues from the next empty slot (F-TL-G03). |
 
-A `brief` spec is gated like a full one when the spec gate is not `none`.
+A `brief` spec is gated like a full one when the spec gate is not `none`;
+its reviser on `revise` is the lead.
 
 ### 3.7 Fix loop
 
@@ -430,37 +478,64 @@ A `brief` spec is gated like a full one when the spec gate is not `none`.
   `unclear`.
 - **F-TL-F02** `product-bug` → the implementer runs with the report and the
   lead's instructions, rewrites `api.md`; `test-bug` → the test writer runs
-  with the report, rewrites `tests.md`; then the runner runs again and
-  rewrites `test-report.md`.
+  with the report, rewrites `tests.md`; then the runner runs again,
+  rewrites `test-report.md` and, on `Result: pass`, delivers.
 - **F-TL-F03** At most 2 fix rounds per launch. A third failing report ends
   the run with `outcome: escalate`, carrying the last report and both
   classifications.
-- **F-TL-F04** `environment` ends the run with `outcome: blocked` and the
-  item blocked with the lead's reason. `unclear` ends it with
+- **F-TL-F04** `environment` ends the run with `outcome: blocked`, with a
+  `block` command carrying the lead's reason in `controllerCommands`. `unclear` ends it with
   `outcome: escalate`.
 - **F-TL-F05** The fix rounds' implementer never receives test commands; it
   receives the failing test names and assertion excerpts as observations to
   fix against the spec.
 
-### 3.8 Hard stops
+### 3.8 Hard stops and terminal writes
 
 - **F-TL-H01** A stage agent returns `status: blocked` with a reason when it
   cannot proceed (missing input, build gate cannot pass, territory conflict).
   An agent that returns `null` (died) is a hard stop with reason
   `<stage> agent died`.
-- **F-TL-H02** On a hard stop while the run holds the claim, the deliverer
-  runs `anthill backlog block <KEY> "<stage>: <reason>"`; the run returns
-  `outcome: blocked`.
-- **F-TL-H03** When the run never held the claim (plan found the item
-  claimed by someone else, blocked, in validation, or terminal), the run
-  returns `outcome: blocked` without any backlog write.
-- **F-TL-H04** A stage agent returns `status: escalate` with an escalation
+- **F-TL-H02** A stage agent returns `status: escalate` with an escalation
   body when it meets a decision beyond its authority (an open design choice,
-  a contradiction between item and spec). The run sets stage `escalated`
-  and returns `outcome: escalate` with the body; the controller persists it
-  (`escalate` skill) and blocks the item.
+  a contradiction between item and spec).
+- **F-TL-H03** Delivery is the only terminal backlog write an agent makes
+  (F-TL-D01). Every other terminal write — `block` on a hard stop, `stage
+  <x>-review` at a review stop, `stage escalated` at an escalation — is
+  returned to the controller as `controllerCommands` (§3.11): argv arrays the
+  script builds, which the controller runs before anything else on
+  completion (`delegate` step 5). This keeps every exit path free of extra
+  agent starts and independent of whether an agent survived.
+- **F-TL-H04** When the plan stage could not claim the item (the claim
+  command failed, or the plan agent died before claiming), the run returns
+  `outcome: blocked` with `heldClaim: false` and no `controllerCommands`.
 
-### 3.9 Structured return schemas
+### 3.9 Delivery
+
+- **F-TL-D01** The last working agent of a run executes delivery in the same
+  call: on the **tested path** the test-runner, and only when its report says
+  `Result: pass`; on the **trivial path** the implementer, after the build
+  gate passes and `api.md` is written. The script tells the agent in its
+  prompt whether it delivers (`DELIVER: yes|no`).
+- **F-TL-D02** Delivering means: write `evidence.md` (F-TL-W19) by copying
+  the stage files' evidence sections, then run
+  `anthill backlog stage <KEY> deliver --by task-loop:<KEY>` and
+  `anthill backlog deliver <KEY> --by task-loop:<KEY> --evidence "<path>: <one line: build exit, tests result>" --evidence-file <dir>/evidence.md`,
+  and report the deliver exit code in the structured return.
+- **F-TL-D03** On the tested path the implementer never delivers, and the
+  delivering evidence is the runner's: `evidence.md`'s `Test results` section
+  is the runner's own `test-report.md` content (F-TL-I05).
+- **F-TL-D04** An agent told `DELIVER: no` (an `until: implement` stop, a
+  failing report) must not run `deliver`.
+- **F-TL-D05** When the run reaches delivery with no working agent in this
+  launch positioned to deliver — the delivering stage's slot was already
+  filled by an earlier launch (`api` on the trivial path; `test-report` with
+  `Result: pass` on the tested path) — the script runs that same role in
+  deliver-only mode: it re-reads the stage files, writes `evidence.md` and
+  delivers, doing no other work. The trivial-path implementer in this mode
+  re-runs the build gate first and copies the fresh result.
+
+### 3.10 Structured return schemas
 
 All schemas are JSON Schema objects passed as `agent(…, {schema})`.
 
@@ -469,6 +544,8 @@ const STR = { type: 'string' }
 const BOOL = { type: 'boolean' }
 const GATE = { type: 'object', required: ['command', 'exitCode'],
   properties: { command: STR, exitCode: { type: 'integer' }, tail: STR } }
+const DELIVERY = { type: 'object', required: ['ran', 'exitCode'],       // present when DELIVER: yes
+  properties: { ran: BOOL, exitCode: { type: 'integer' }, detail: STR } }
 const ESCALATION = { type: 'object', required: ['question', 'context', 'options', 'recommendation'],
   properties: {
     question: STR, context: STR, recommendation: STR,
@@ -478,23 +555,26 @@ const TEST_MODES = ['none', 'build', 'manual', 'unit', 'http', 'unity-play', 'ui
 const STAGES = ['plan', 'research', 'research-review', 'explore', 'spec', 'spec-review',
   'implement', 'write-tests', 'run-tests', 'deliver', 'escalated']
 
-// plan (lead) — slot state copied from `anthill backlog work <KEY> --json`
+// plan (lead) — slot state copied from `anthill backlog work <KEY> --json`;
+// wroteBriefSpec reports the brief spec written in the same call (F-TL-S01)
 const PLAN = { type: 'object',
-  required: ['status', 'reason', 'claimed', 'item', 'slots', 'testReportResult', 'testModes', 'needsResearch', 'missingRecipes'],
+  required: ['status', 'reason', 'claimed', 'item', 'slots', 'testReportResult', 'testModes',
+             'needsResearch', 'missingRecipes', 'wroteBriefSpec'],
   properties: {
-    status: { enum: ['ok', 'not-ours', 'blocked'] },  // not-ours: claim held elsewhere / wrong status; nothing written
+    status: { enum: ['ok', 'blocked'] },
     reason: STR,
     claimed: BOOL,                                   // true when this run now holds the claim
-    item: { type: 'object', required: ['id', 'status', 'stage'],
-      properties: { id: STR, status: STR, stage: { enum: [...STAGES, ''] } } },
+    item: { type: 'object', required: ['id', 'status', 'stage', 'claimedByBefore'],
+      properties: { id: STR, status: STR, stage: { enum: [...STAGES, ''] }, claimedByBefore: STR } },
     slots: { type: 'object',
       required: ['research', 'requirements', 'instructions', 'context', 'spec', 'api', 'tests', 'testReport'],
       properties: { research: BOOL, requirements: BOOL, instructions: BOOL, context: BOOL,
-                    spec: BOOL, api: BOOL, tests: BOOL, testReport: BOOL } },
+                    spec: BOOL, api: BOOL, tests: BOOL, testReport: BOOL } },  // as read, before the brief spec
     testReportResult: { enum: ['pass', 'fail', 'error', 'none'] },
     testModes: { type: 'array', minItems: 1, items: { enum: TEST_MODES } },
     needsResearch: BOOL,
     missingRecipes: { type: 'array', items: { enum: TEST_MODES } },
+    wroteBriefSpec: BOOL,
   } }
 
 // research, explore, spec, revisions — one generic stage result
@@ -511,7 +591,7 @@ const REVIEW = { type: 'object', required: ['verdict', 'findings', 'summary'],
 const IMPLEMENT = { type: 'object', required: ['status', 'reason', 'summary', 'buildGate', 'commits'],
   properties: { status: { enum: ['done', 'blocked', 'escalate'] }, reason: STR, summary: STR,
     buildGate: GATE, commits: { type: 'array', items: STR }, escalation: ESCALATION,
-    followups: { type: 'array', items: STR } } }
+    delivery: DELIVERY, followups: { type: 'array', items: STR } } }
 
 const WRITE_TESTS = { type: 'object', required: ['status', 'reason', 'summary', 'compileGate', 'files', 'commits'],
   properties: { status: { enum: ['done', 'blocked', 'escalate'] }, reason: STR, summary: STR,
@@ -522,19 +602,15 @@ const RUN_TESTS = { type: 'object', required: ['result', 'summary', 'runs'],
   properties: { result: { enum: ['pass', 'fail', 'error'] }, summary: STR,
     runs: { type: 'array', items: { type: 'object', required: ['recipe', 'command', 'exitCode', 'passed', 'failed'],
       properties: { recipe: STR, command: STR, exitCode: { type: 'integer' },
-                    passed: { type: 'integer' }, failed: { type: 'integer' }, skipped: { type: 'integer' } } } } } }
+                    passed: { type: 'integer' }, failed: { type: 'integer' }, skipped: { type: 'integer' } } } },
+    delivery: DELIVERY } }
 
 const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instructions'],
   properties: { cause: { enum: ['product-bug', 'test-bug', 'environment', 'unclear'] },
                 rationale: STR, instructions: STR } }
-
-// deliverer — every terminal backlog write
-const CLERK = { type: 'object', required: ['action', 'ok', 'exitCode', 'detail'],
-  properties: { action: { enum: ['deliver', 'block', 'stage'] }, ok: BOOL,
-                exitCode: { type: 'integer' }, detail: STR } }
 ```
 
-### 3.10 Return value
+### 3.11 Return value
 
 - **F-TL-R01** The script returns one object:
 
@@ -543,11 +619,13 @@ const CLERK = { type: 'object', required: ['action', 'ok', 'exitCode', 'detail']
   outcome: 'delivered' | 'review' | 'blocked' | 'escalate',
   key: 'ANT-11',
   preset: 'build',
-  stage: 'deliver',                // the item's stage at exit; '' when the run never held the claim, null after a block (the stopping stage stays recorded)
+  stage: 'deliver',                // the stage the item carries once controllerCommands have run
   path: 'trivial' | 'tested' | null,
   testModes: ['unit'],
-  stagesRun: ['plan', 'explore', 'spec', 'implement', 'write-tests', 'run-tests', 'deliver'],
+  stagesRun: ['plan', 'explore', 'implement', 'write-tests', 'run-tests'],
+  agents: 5,                       // agent starts in this launch (§1.4)
   fixRounds: 0,
+  deliveredBy: 'test-runner' | 'implementer' | null,
   evidence: {                      // per producing role; absent parts omitted
     build:   { by: 'implementer', command, exitCode },
     compile: { by: 'test-writer', command, exitCode },
@@ -558,12 +636,16 @@ const CLERK = { type: 'object', required: ['action', 'ok', 'exitCode', 'detail']
   reviewFile: '.anthill/backlog/work/ANT-11/spec.md',  // outcome review
   reason: '…',                                          // outcome blocked
   escalation: { question, context, options, recommendation }, // outcome escalate
-  heldClaim: true,                 // false when the run never claimed (F-TL-H03)
+  controllerCommands: [            // run in order by the controller on completion (F-TL-H03)
+    ['anthill', 'backlog', 'stage', 'ANT-11', 'spec-review', '--by', 'task-loop:ANT-11'],
+  ],
+  heldClaim: true,                 // false when the run never claimed (F-TL-H04)
+  takenOverFrom: '',               // the previous claimant when the plan claim took the item over
   followups: ['…'],
 }
 ```
 
-### 3.11 The script
+### 3.12 The script
 
 The script below is normative for control flow; prompt wording may be
 tightened in implementation. Role contracts live in the agent definitions
@@ -572,7 +654,7 @@ tightened in implementation. Role contracts live in the agent definitions
 ```js
 export const meta = {
   name: 'task-loop',
-  description: 'Carry one backlog item through plan, research, explore, spec, implement, write-tests, run-tests and deliver, one role agent per stage',
+  description: 'Carry one backlog item through plan, research, explore, spec, implement, write-tests and run-tests to delivery, one role agent per stage',
   whenToUse: 'Launched by the delegate skill with {key, preset, ...}; never by hand-written briefs',
   phases: [
     { title: 'Plan' }, { title: 'Research' }, { title: 'Explore' }, { title: 'Spec' },
@@ -580,7 +662,7 @@ export const meta = {
   ],
 }
 
-// ... schemas from §3.9 ...
+// ... schemas from §3.10 ...
 
 const PRESETS = {
   build:    { until: 'end',      research: 'never',  specDepth: 'auto', gates: { research: 'none',     spec: 'none' } },
@@ -605,25 +687,35 @@ function resolveArgs(raw) {
     if (!['none', 'agent', 'escalate'].includes(gates[g])) return { error: `bad gate ${g}=${gates[g]}` }
   const specDepth = r.specDepth || p.specDepth
   if (!['auto', 'full', 'brief'].includes(specDepth)) return { error: `bad specDepth ${specDepth}` }
-  return { key: r.key, preset, until, gates, specDepth, research: p.research, force: r.force === true }
+  return { key: r.key, preset, until, gates, specDepth, research: p.research }
 }
 
-const a = resolveArgs(args)
-if (a.error) return { outcome: 'blocked', key: args && args.key, reason: `bad args: ${a.error}`, heldClaim: false, stage: '' }
+// Spec depth for an empty spec slot (F-TL-P02).
+const depthFor = (a, s) => a.specDepth !== 'auto' ? a.specDepth : ((s.requirements || s.research) ? 'full' : 'brief')
 
-// Canonical key and handle are fixed after plan; until then use the given form.
+const a = resolveArgs(args)
+if (a.error) return { outcome: 'blocked', key: args && args.key, reason: `bad args: ${a.error}`,
+                      heldClaim: false, stage: '', controllerCommands: [], agents: 0 }
+
 let KEY = a.key
 const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, testModes: [],
-              stagesRun: [], fixRounds: 0, evidence: {}, commits: [], followups: [], heldClaim: false }
+              stagesRun: [], agents: 0, fixRounds: 0, deliveredBy: null, evidence: {}, commits: [],
+              followups: [], controllerCommands: [], heldClaim: false, takenOverFrom: '' }
 const handle = () => `task-loop:${KEY}`
 const dir = () => `.anthill/backlog/work/${KEY}`
 const STOP = Symbol('stop')
 const stop = (outcome, fields) => ({ [STOP]: true, outcome, ...fields })
 
-// One stage agent. Throws a stop on null / blocked / escalate.
-async function run(stageName, roleName, prompt, schema, phaseTitle) {
+async function call(stageName, roleName, prompt, schema, phaseTitle) {
+  out.agents += 1
   const r = await agent(prompt, { agentType: role(roleName), schema, label: `${stageName} ${KEY}`, phase: phaseTitle })
   out.stagesRun.push(stageName)
+  return r
+}
+
+// One working stage. Throws a stop on null / blocked / escalate.
+async function run(stageName, roleName, prompt, schema, phaseTitle) {
+  const r = await call(stageName, roleName, prompt, schema, phaseTitle)
   if (!r) throw stop('blocked', { reason: `${stageName}: agent died` })
   if (r.status === 'blocked') throw stop('blocked', { reason: `${stageName}: ${r.reason}` })
   if (r.status === 'escalate') throw stop('escalate', { escalation: r.escalation, reason: `${stageName}: ${r.reason}` })
@@ -632,11 +724,11 @@ async function run(stageName, roleName, prompt, schema, phaseTitle) {
   return r
 }
 
-// Every terminal backlog write goes through the deliverer (the script has no shell).
-async function clerk(action, detail) {
-  const r = await agent(clerkPrompt(action, detail), { agentType: role('deliverer'), schema: CLERK,
-                                                       label: `${action} ${KEY}`, phase: 'Deliver' })
-  return r && r.ok ? r : null
+function delivered(r, by) {
+  if (!r || !r.delivery || !r.delivery.ran || r.delivery.exitCode !== 0)
+    throw stop('blocked', { reason: `deliver by ${by} failed: ${(r && r.delivery && r.delivery.detail) || 'not run'}` })
+  out.deliveredBy = by
+  return { ...out, outcome: 'delivered', stage: 'deliver' }
 }
 
 async function gate(which, producerRole, ranNow, recordedStage) {
@@ -645,24 +737,30 @@ async function gate(which, producerRole, ranNow, recordedStage) {
   if (!applies || recordedStage === `${which}-review` || mode === 'none') return
   if (mode === 'escalate')
     throw stop('review', { stage: `${which}-review`, reviewFile: `${dir()}/${which}.md` })
-  const v = await agent(reviewPrompt(which), { agentType: role('reviewer'), schema: REVIEW,
-                                               label: `review ${which} ${KEY}`, phase: which === 'research' ? 'Research' : 'Spec' })
+  const ph = which === 'research' ? 'Research' : 'Spec'
+  const v = await call(`review-${which}`, 'reviewer', reviewPrompt(which), REVIEW, ph)
   if (!v) throw stop('blocked', { reason: `${which} review: agent died` })
   if (v.verdict === 'escalate') throw stop('escalate', { escalation: v.escalation, reason: `${which} review: ${v.summary}` })
-  if (v.verdict === 'revise')
-    await run(which, producerRole, revisePrompt(which, v.findings), STAGE, which === 'research' ? 'Research' : 'Spec')
+  if (v.verdict === 'revise') await run(which, producerRole, revisePrompt(which, v.findings), STAGE, ph)
+}
+
+async function runTests(deliver) {
+  const r = await call('run-tests', 'test-runner', runTestsPrompt(deliver), RUN_TESTS, 'Test')
+  if (!r) throw stop('blocked', { reason: 'run-tests: agent died' })
+  out.evidence.tests = { by: 'test-runner', result: r.result, runs: r.runs }
+  return r
 }
 
 try {
-  // ---- plan ----
+  // ---- plan (+ brief spec in the same call) ----
   phase('Plan')
-  const plan = await agent(planPrompt(a), { agentType: role('lead'), schema: PLAN, label: `plan ${KEY}`, phase: 'Plan' })
-  out.stagesRun.push('plan')
+  const plan = await call('plan', 'lead', planPrompt(a), PLAN, 'Plan')
   if (!plan) return { ...out, outcome: 'blocked', reason: 'plan: agent died' }
   KEY = plan.item.id || KEY
   out.key = KEY
   out.heldClaim = plan.claimed
-  if (plan.status === 'not-ours') return { ...out, outcome: 'blocked', reason: plan.reason, stage: plan.item.stage }
+  if (plan.item.claimedByBefore && plan.item.claimedByBefore !== handle()) out.takenOverFrom = plan.item.claimedByBefore
+  if (!plan.claimed) return { ...out, outcome: 'blocked', reason: `plan: ${plan.reason}`, stage: plan.item.stage }
   if (plan.status === 'blocked') throw stop('blocked', { reason: `plan: ${plan.reason}` })
   if (plan.missingRecipes.length) throw stop('blocked', { reason: `no test recipe for mode ${plan.missingRecipes.join(', ')}` })
   const s = plan.slots
@@ -670,6 +768,8 @@ try {
   out.testModes = plan.testModes
   const tested = plan.testModes.some(m => TESTED.includes(m))
   out.path = tested ? 'tested' : 'trivial'
+  let ranSpec = false, specRole = 'spec-writer'
+  if (!s.spec && plan.wroteBriefSpec) { s.spec = true; ranSpec = true; specRole = 'lead' }
 
   // ---- research ----
   const wantResearch = a.research === 'always' || (a.research === 'lead' && plan.needsResearch)
@@ -689,129 +789,124 @@ try {
     s.context = true
   }
 
-  // ---- spec ----
-  let ranSpec = false
-  let specRole = 'spec-writer'                       // reviser of a spec produced in an earlier launch
+  // ---- spec (full depth; brief was written at plan) ----
   if (!s.spec) {
     phase('Spec')
-    const depth = a.specDepth === 'auto' ? ((s.requirements || s.research) ? 'full' : 'brief') : a.specDepth
-    specRole = depth === 'full' ? 'spec-writer' : 'lead'
+    const depth = depthFor(a, s)
+    specRole = depth === 'full' ? 'spec-writer' : 'lead'   // 'lead' only when the plan call failed to write it
     await run('spec', specRole, specPrompt(depth), STAGE, 'Spec')
     s.spec = true; ranSpec = true
   }
   await gate('spec', specRole, ranSpec, recorded)
   if (a.until === 'spec') throw stop('review', { stage: 'spec-review', reviewFile: `${dir()}/spec.md` })
 
-  // ---- implement ----
+  // ---- implement (delivers on the trivial path) ----
+  const implDelivers = !tested && a.until === 'end'
   if (!s.api) {
     phase('Implement')
-    const impl = await run('implement', 'implementer', implementPrompt(null), IMPLEMENT, 'Implement')
+    const impl = await run('implement', 'implementer', implementPrompt(null, implDelivers), IMPLEMENT, 'Implement')
     out.evidence.build = { by: 'implementer', ...impl.buildGate }
     s.api = true
+    if (implDelivers) return delivered(impl, 'implementer')
   }
   if (a.until === 'implement') throw stop('review', { stage: 'implement', reviewFile: `${dir()}/api.md` })
-
-  // ---- tests ----
-  if (tested) {
-    phase('Test')
-    if (!s.tests) {
-      const wt = await run('write-tests', 'test-writer', writeTestsPrompt(null), WRITE_TESTS, 'Test')
-      out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
-      s.tests = true
-    }
-    let report = null
-    if (!(s.testReport && plan.testReportResult === 'pass')) {
-      if (s.testReport && plan.testReportResult !== 'none') report = { result: plan.testReportResult, fromDisk: true }
-      else report = await runTests()
-      while (report.result !== 'pass') {
-        if (out.fixRounds >= MAX_FIX_ROUNDS)
-          throw stop('escalate', { reason: `tests still failing after ${MAX_FIX_ROUNDS} fix rounds`,
-                                   escalation: fixLoopEscalation(report) })
-        const c = await agent(classifyPrompt(), { agentType: role('lead'), schema: CLASSIFY,
-                                                  label: `classify ${KEY}`, phase: 'Test' })
-        if (!c) throw stop('blocked', { reason: 'classify: agent died' })
-        if (c.cause === 'environment') throw stop('blocked', { reason: `run-tests environment: ${c.rationale}` })
-        if (c.cause === 'unclear') throw stop('escalate', { reason: 'test failure cause unclear', escalation: classifyEscalation(c) })
-        out.fixRounds += 1
-        if (c.cause === 'product-bug') {
-          const impl = await run('implement', 'implementer', implementPrompt(c), IMPLEMENT, 'Test')
-          out.evidence.build = { by: 'implementer', ...impl.buildGate }
-        } else {
-          const wt = await run('write-tests', 'test-writer', writeTestsPrompt(c), WRITE_TESTS, 'Test')
-          out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
-        }
-        report = await runTests()
-      }
-    }
+  if (!tested) {                                            // api filled by an earlier launch (F-TL-D05)
+    phase('Deliver')
+    const d = await run('deliver', 'implementer', deliverOnlyPrompt('implementer'), IMPLEMENT, 'Deliver')
+    out.evidence.build = { by: 'implementer', ...d.buildGate }
+    return delivered(d, 'implementer')
   }
 
-  // ---- deliver ----
-  phase('Deliver')
-  const d = await clerk('deliver', { path: out.path })
-  if (!d) throw stop('blocked', { reason: 'deliver: backlog deliver failed' })
-  return { ...out, outcome: 'delivered', stage: 'deliver' }
+  // ---- tests (the runner delivers on pass) ----
+  phase('Test')
+  if (!s.tests) {
+    const wt = await run('write-tests', 'test-writer', writeTestsPrompt(null), WRITE_TESTS, 'Test')
+    out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
+    s.tests = true
+  }
+  if (s.testReport && plan.testReportResult === 'pass') {    // passed in an earlier launch (F-TL-D05)
+    phase('Deliver')
+    return delivered(await runTests('deliver-only'), 'test-runner')
+  }
+  let report = s.testReport ? { result: plan.testReportResult, fromDisk: true } : await runTests('on-pass')
+  while (report.result !== 'pass') {
+    if (out.fixRounds >= MAX_FIX_ROUNDS)
+      throw stop('escalate', { reason: `tests still failing after ${MAX_FIX_ROUNDS} fix rounds`,
+                               escalation: fixLoopEscalation(report) })
+    const c = await call('classify', 'lead', classifyPrompt(), CLASSIFY, 'Test')
+    if (!c) throw stop('blocked', { reason: 'classify: agent died' })
+    if (c.cause === 'environment') throw stop('blocked', { reason: `run-tests environment: ${c.rationale}` })
+    if (c.cause === 'unclear') throw stop('escalate', { reason: 'test failure cause unclear', escalation: classifyEscalation(c) })
+    out.fixRounds += 1
+    if (c.cause === 'product-bug') {
+      const impl = await run('implement', 'implementer', implementPrompt(c, false), IMPLEMENT, 'Test')
+      out.evidence.build = { by: 'implementer', ...impl.buildGate }
+    } else {
+      const wt = await run('write-tests', 'test-writer', writeTestsPrompt(c), WRITE_TESTS, 'Test')
+      out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
+    }
+    report = await runTests('on-pass')
+  }
+  return delivered(report, 'test-runner')
 
 } catch (e) {
   if (!e || !e[STOP]) throw e
   const { outcome, reason, escalation, reviewFile } = e
-  if (!out.heldClaim) return { ...out, outcome, reason, escalation, stage: '' }
+  const cmd = (...rest) => ['anthill', 'backlog', ...rest]
   if (outcome === 'blocked') {
-    await clerk('block', { reason })
-    return { ...out, outcome, reason, stage: null }      // stage left as the stopping stage recorded it
+    out.controllerCommands.push(cmd('block', KEY, reason))
+    return { ...out, outcome, reason, stage: null }        // the stopping stage stays recorded
   }
   const stage = outcome === 'escalate' ? 'escalated' : e.stage
-  await clerk('stage', { stage })
+  out.controllerCommands.push(cmd('stage', KEY, stage, '--by', handle()))
   return { ...out, outcome, reason, escalation, reviewFile, stage }
-}
-
-async function runTests() {
-  const r = await agent(runTestsPrompt(), { agentType: role('test-runner'), schema: RUN_TESTS,
-                                            label: `run-tests ${KEY}`, phase: 'Test' })
-  out.stagesRun.push('run-tests')
-  if (!r) throw stop('blocked', { reason: 'run-tests: agent died' })
-  out.evidence.tests = { by: 'test-runner', result: r.result, runs: r.runs }
-  return r
 }
 ```
 
 Notes on the script:
 
 - `planPrompt`, `researchPrompt`, `explorePrompt`, `specPrompt`,
-  `implementPrompt`, `writeTestsPrompt`, `runTestsPrompt`, `classifyPrompt`,
-  `reviewPrompt`, `revisePrompt`, `clerkPrompt`, `fixLoopEscalation`,
+  `implementPrompt(classification, deliver)`, `writeTestsPrompt`,
+  `runTestsPrompt(mode)` (`on-pass` | `deliver-only`), `deliverOnlyPrompt`,
+  `classifyPrompt`, `reviewPrompt`, `revisePrompt`, `fixLoopEscalation`,
   `classifyEscalation` are plain string builders. Each prompt states: the
   key, the handle, the work directory, the stage name to record, the slot
-  paths to read (from the plan's `work --json` result, which the prompt tells
-  the agent to re-read with `anthill backlog work <KEY> --json`), and for fix
-  rounds the lead's `instructions`. No prompt restates a role contract.
+  paths to read (re-read with `anthill backlog work <KEY> --json`), the
+  `DELIVER: yes|no` line for the implementer and runner, and for fix rounds
+  the lead's `instructions`. No prompt restates a role contract.
+- `planPrompt(a)` carries the resolved `specDepth`, `until` and the rule of
+  F-TL-P02, so the lead writes the brief spec only when the spec slot is
+  empty, the depth resolves to `brief` and `until` is not `research`.
 - The implementer prompt never contains a test command or a recipe name
   (F-TL-F05); the test-writer prompt never names implementation files beyond
   what `api.md` lists.
-- Function declarations are hoisted, so `runTests` may sit after the main
-  block. The script uses no `Date`, `Math.random` or filesystem API.
+- The runner delivers only when `mode` is `on-pass` and its own result is
+  `pass`, or in `deliver-only` mode after re-reading a passing report.
+- Function declarations are hoisted. The script uses no `Date`,
+  `Math.random` or filesystem API.
 - `out.evidence.build` / `.compile` are absent when the slot was filled by an
-  earlier launch; the deliverer reads them from `api.md` / `tests.md`, which
-  are the durable source.
+  earlier launch; the delivering agent reads them from `api.md` /
+  `tests.md`, which are the durable source.
 
-### 3.12 The plan stage contract (lead)
+### 3.13 The plan stage contract (lead)
 
 The plan prompt instructs, in order:
 
 1. `anthill backlog work <KEY> --init --json` — creates the work directory,
-   prints item status, stage, claimant, `verify` and slot state.
-2. Claim:
-   - status `triaged` → `anthill backlog claim <KEY> --by task-loop:<KEY>`
-     (plus `--force` when the args say so); `claimed: true`.
-   - status `in-progress` and `claimed-by` equals the handle → no claim
-     (a relaunch); `claimed: true`.
-   - status `in-progress` claimed by another handle, `blocked`,
-     `validation`, `new`, `parked` or terminal → `status: not-ours`,
-     `claimed: false`, reason naming the status and claimant; nothing else.
-   - claim fails with exit 5 or 6 → `status: not-ours` with the CLI message.
+   prints item status, stage, claimant, `verify` and slot state. Report the
+   claimant as `claimedByBefore` and the stage as read, before any write.
+2. Claim: unless the item is already `in-progress` claimed by
+   `task-loop:<KEY>` (a relaunch), run
+   `anthill backlog claim <KEY> --by task-loop:<KEY>`. The claim succeeds
+   from any status and takes over any held claim, logging the takeover
+   (`anthill-cli/docs/BACKLOG_V2_SPEC.md:134`, `:148-170`); deciding whether
+   taking it over is right is the controller's, before launch (`delegate`
+   step 1). `claimed: true` once held; a failing claim command → `claimed:
+   false`, `reason` = the CLI message, and stop.
 3. `anthill backlog stage <KEY> plan --by task-loop:<KEY>` — only when the
    recorded stage is empty or `plan`; a recorded `research-review`,
    `spec-review` or other stage is left in place so the script can read it
-   (F-TL-G01, G03). The plan agent reports the stage it read, before any write.
+   (F-TL-G01, G03).
 4. Copy each `slots.<name>.filled` boolean and `slots.test-report.result`
    from the JSON into the schema — copied, never inferred (F-TL-I06).
 5. Read the item (`anthill backlog show <KEY>`), `instructions.md` when
@@ -819,6 +914,12 @@ The plan prompt instructs, in order:
    (F-TL-T01); list in `missingRecipes` each tested mode bindings has no
    recipe for; set `needsResearch` when the item states open questions that
    no slot answers.
+6. Brief spec: when the spec slot is empty, the depth resolves to `brief`
+   (F-TL-P02, from the copied booleans and the prompt's `specDepth`) and
+   `until` is not `research`, record `anthill backlog stage <KEY> spec
+   --by task-loop:<KEY>` and write `spec.md` at depth `brief` (F-TL-W14) from
+   the item and `instructions.md`; set `wroteBriefSpec: true`. Otherwise
+   `false`.
 
 ---
 
@@ -835,11 +936,13 @@ The plan prompt instructs, in order:
     prompt gives the key, the handle `task-loop:<KEY>`, the work directory
     and the stage name.
   - First command: `anthill backlog stage <KEY> <stage> --by task-loop:<KEY>`
-    (lead at plan: see §3.12).
+    (lead at plan: see §3.13).
   - Read inputs through `anthill backlog work <KEY> --json`: use each slot's
     `path`; never open `*.attach` files.
-  - Write only the files your contract names. Never run any `anthill backlog`
-    verb except `stage` and those your contract names.
+  - Write only the files your contract names. Run no `anthill backlog` verb
+    except `work`, `show`, `stage` and those your contract names; `block`,
+    `close`, `release` and `approve` are never yours — a hard stop is a
+    `blocked` return, and the controller records it.
   - Never contact the user, never spawn agents, never launch workflows.
   - Return only the structured result. `blocked` with a reason when you
     cannot proceed; `escalate` with the full escalation body (question,
@@ -851,28 +954,29 @@ The plan prompt instructs, in order:
 
 ### 4.2 Roles
 
-| Role | Model | Effort | Tools | Skills | Writes |
-|---|---|---|---|---|---|
-| `lead` | sonnet | medium | Read, Glob, Grep, Write, Bash | — | `spec.md` (brief only) |
-| `researcher` | opus | high | Read, Glob, Grep, Write, Bash, WebFetch, WebSearch | — | `research.md` |
-| `explorer` | haiku | low | Read, Glob, Grep, Write, Bash | `anthill-claude:worker-explore` | `context.md` |
-| `spec-writer` | opus | high | Read, Glob, Grep, Write, Bash | — | `spec.md` (full) |
-| `reviewer` | opus | high | Read, Glob, Grep, Bash | — | nothing |
-| `implementer` | sonnet | medium | Read, Glob, Grep, Edit, Write, Bash | — | code, `api.md` |
-| `test-writer` | sonnet | medium | Read, Glob, Grep, Edit, Write, Bash | — | test files, `tests.md` |
-| `test-runner` | haiku | low | Read, Glob, Grep, Write, Bash | — | `test-report.md` |
-| `deliverer` | haiku | low | Read, Write, Bash | — | `evidence.md` |
+| Role | Model | Effort | Tools | Skills | Writes | Backlog verbs beyond `work`/`show`/`stage` |
+|---|---|---|---|---|---|---|
+| `lead` | sonnet | medium | Read, Glob, Grep, Write, Bash | — | `spec.md` (brief) | `claim` (plan) |
+| `researcher` | opus | high | Read, Glob, Grep, Write, Bash, WebFetch, WebSearch | — | `research.md` | — |
+| `explorer` | haiku | low | Read, Glob, Grep, Write, Bash | `anthill-claude:worker-explore` | `context.md` | — |
+| `spec-writer` | opus | high | Read, Glob, Grep, Write, Bash | — | `spec.md` (full) | — |
+| `reviewer` | opus | high | Read, Glob, Grep, Bash | — | nothing | — |
+| `implementer` | sonnet | medium | Read, Glob, Grep, Edit, Write, Bash | — | code, `api.md`; `evidence.md` (trivial path) | `deliver` (trivial path, `DELIVER: yes`) |
+| `test-writer` | sonnet | medium | Read, Glob, Grep, Edit, Write, Bash | — | test files, `tests.md` | — |
+| `test-runner` | haiku | low | Read, Glob, Grep, Write, Bash | — | `test-report.md`, `evidence.md` | `deliver` (on `Result: pass`, `DELIVER: yes`) |
 
 Model tiers: smart = `opus`, mid = `sonnet`, cheap = `haiku`.
 
 **lead** — the loop's judgement.
-- Plan: §3.12. Brief spec: write `spec.md` at depth `brief` (F-TL-W14,
-  10–30 lines) from the item, `instructions.md` and `context.md`.
-  Classify: read `test-report.md`, `spec.md`, `api.md`, `tests.md` and the
-  test files named in `tests.md`; return the cause and instructions for the
-  fixing role, stated as what is wrong against the spec, not as code.
+- Plan: §3.13, including the brief spec in the same call (`spec.md` at depth
+  `brief`, F-TL-W14, 10–30 lines, from the item and `instructions.md`).
+  A separate brief-spec call (§3.12) gets the same instructions plus
+  `context.md`. Classify: read `test-report.md`, `spec.md`, `api.md`,
+  `tests.md` and the test files named in `tests.md`; return the cause and
+  instructions for the fixing role, stated as what is wrong against the spec,
+  not as code.
 - Allowed evidence: CLI output it relays.
-- Must not: edit code or tests, run builds or tests, deliver, block, close.
+- Must not: edit code or tests, run builds or tests, deliver.
 
 **researcher** — answers open questions.
 - Reads the item, `instructions.md`, `requirements.md`; investigates code,
@@ -881,15 +985,15 @@ Model tiers: smart = `opus`, mid = `sonnet`, cheap = `haiku`.
 - Must not: edit tracked files, decide product questions (it recommends).
 
 **explorer** — the codebase fact report, under the `worker-explore`
-contract (`anthill-claude/skills/worker-explore/SKILL.md:12-43`), preloaded.
+contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded.
 - Its prompt is an explore brief in the shape the `explore` skill prescribes
   (`anthill-claude/skills/explore/SKILL.md:12-35`): repo and stack, the task
   (the item and `spec.md` when filled, else `requirements.md`), a numbered
   list of what to find, a 900-word cap — plus a `REPORT TO <dir>/context.md`
   line.
-- It writes its report to `context.md` through the `REPORT TO` clause that
-  wave 1 adds to `worker-explore` (§7.2): the one file an explorer may write
-  (open question Q2 records the alternative). Its tools exclude Edit.
+- It writes its report to `context.md` through the `REPORT TO` clause in
+  `worker-explore` (§7.2): the one file an explorer may write. Its tools
+  exclude Edit.
 - Must not: recommend, edit any other file.
 
 **spec-writer** — the full spec.
@@ -907,15 +1011,20 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md:12-43`), preloaded.
   when the output rests on an undecided product question.
 - Must not: edit any file.
 
-**implementer** — the change.
+**implementer** — the change, and delivery on the trivial path.
 - Reads `spec.md` and `context.md` (and, in a fix round, the lead's
   instructions and the failure excerpts in its prompt); implements; runs the
   build gate from bindings until it passes; commits path-scoped with the key
   in the message, per the branch policy in bindings; writes `api.md`
   (F-TL-W16) last.
+- With `DELIVER: yes` (trivial path only): delivers per F-TL-D02 —
+  `evidence.md` with `Path: trivial`, the `## Build gate` and `## Commits`
+  sections copied from `api.md`. Deliver-only mode (F-TL-D05): re-run the
+  build gate, update `api.md`'s `## Build gate`, deliver; no other change.
 - Allowed evidence: the build gate (command, exit code). Nothing else.
 - Must not: create, edit or delete test files or fixtures; run any test
-  suite, test recipe or test runner; claim tests pass; deliver.
+  suite, test recipe or test runner; claim tests pass; deliver with
+  `DELIVER: no` or on the tested path.
 
 **test-writer** — the tests.
 - Reads `spec.md` (its `## Tests` and `## Acceptance`), `api.md`, the item's
@@ -926,27 +1035,23 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md:12-43`), preloaded.
 - Allowed evidence: the tests compile.
 - Must not: read implementation files beyond the signatures `api.md` lists
   (it may open a file `api.md` names to confirm a signature, never to derive
-  expected behaviour); run the tests; edit implementation files.
+  expected behaviour); run the tests; edit implementation files; deliver.
 
-**test-runner** — the run.
+**test-runner** — the run, and delivery on the tested path.
 - Reads `tests.md` `## Recipe` and the recipes in bindings; takes any lease
   the recipe names, per `.anthill/resources.md`; runs each recipe; releases
   the lease; writes `test-report.md` (F-TL-W18).
+- With `DELIVER: yes` and its own `Result: pass`: delivers per F-TL-D02 —
+  `evidence.md` with `Path: tested`, the `## Build gate` section of `api.md`,
+  the `## Compile gate` section of `tests.md`, its own `Result` line and
+  `## Runs`, and the commits from both. Deliver-only mode (F-TL-D05): read
+  the passing `test-report.md`, write `evidence.md`, deliver; run nothing.
 - Allowed evidence: the runs' commands, exit codes, counts, output.
 - Must not: edit, create or delete any tracked file; retry a failing test
-  to get a pass; diagnose or fix.
+  to get a pass; diagnose or fix; deliver on `fail` or `error`.
 
-**deliverer** — the bookkeeper for every terminal backlog write.
-- `deliver`: write `evidence.md` (F-TL-W19) by copying the `## Build gate`
-  section of `api.md`, and on the tested path `## Compile gate` of
-  `tests.md` and the `Result` line plus `## Runs` of `test-report.md`; then
-  `anthill backlog deliver <KEY> --by task-loop:<KEY> --evidence "<path>: <one line: build exit, tests result>" --evidence-file <dir>/evidence.md`.
-  Refuse (`ok: false`) when the tested path's report does not say
-  `Result: pass`.
-- `block`: `anthill backlog block <KEY> "<reason>"`.
-- `stage`: `anthill backlog stage <KEY> <stage> --by task-loop:<KEY>`.
-- Must not: write any claim of its own into `evidence.md`, run builds or
-  tests, close or release.
+`evidence.md` and `test-report.md` live in the untracked work directory, so
+writing them changes no tracked file.
 
 ---
 
@@ -974,13 +1079,14 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md:12-43`), preloaded.
 ### 5.2 `anthill backlog stage <KEY> <stage>`
 
 ```
-anthill backlog stage <id> <stage> [--by h] [--force]
-anthill backlog stage <id> --clear [--by h] [--force]
+anthill backlog stage <id> <stage> [--by h]
+anthill backlog stage <id> --clear [--by h]
 ```
 
-- Guard: status `in-progress` (exit 6 otherwise). Caller
-  (`ResolveActor(by)`) must equal `claimed-by` unless `--force` — the same
-  claimant rule as `deliver` (`anthill-cli/internal/backlog/transitions.go:187-194`).
+- `stage` is a record of what is happening, like `status`
+  (`anthill-cli/docs/BACKLOG_V2_SPEC.md:148-170`): it succeeds from any
+  status and whoever holds the claim. The actor (`--by`, resolved like every
+  verb's) goes into the Log line.
 - Sets or clears `stage`; appends a Log line `stage <value> by <actor>`
   (`--clear` logs `stage cleared`); creates the work directory (F-TL-W04).
 - Unknown stage → exit 3. Setting the current value again is a no-op with
@@ -1005,8 +1111,8 @@ anthill backlog attach <id> <slot> --detach
 - `<slot>.md` already present → exit 5 unless `--replace`, which moves it to
   `history/` first (F-TL-W05). An existing `<slot>.attach` is overwritten.
 - `--detach` removes `<slot>.attach` (exit 4 when absent).
-- Item status: any non-terminal (exit 6 on done / discarded). No claimant
-  check: attaching is the controller's preparation before launch.
+- Succeeds from any status and whoever holds the claim: attaching is the
+  controller's preparation before launch.
 - Appends a Log line `attach <slot> <path>`.
 
 ### 5.4 `anthill backlog work <KEY> [--json]`
@@ -1018,8 +1124,8 @@ anthill backlog work <id> [--init] [--clear <slot>]… [--json]
 - Read-only by default. `--init` creates the work directory (and the
   `work/.gitignore`, F-TL-W02). `--clear <slot>` (repeatable) moves the
   slot's `.md` (or `.attach`) to `history/<slot>.<n>.md` (`<n>` = next free
-  integer) and appends a Log line `work --clear <slot>`; refused (exit 6) on
-  terminal items.
+  integer) and appends a Log line `work --clear <slot>`; succeeds from any
+  status.
 - `--json` output, the machine-readable source the plan stage relays:
 
 ```json
@@ -1060,21 +1166,25 @@ anthill backlog work <id> [--init] [--clear <slot>]… [--json]
 
 ### 5.5 Stage and the existing transitions
 
+Every status verb succeeds from any status
+(`anthill-cli/docs/BACKLOG_V2_SPEC.md:148-170`); its effect on `stage` is
+fixed by the verb alone. Functions are in
+`anthill-cli/internal/backlog/transitions.go`.
+
 | Verb | Effect on `stage` | Effect on the work directory |
 |---|---|---|
-| `claim` (`transitions.go:135-171`) | unchanged | none |
-| `deliver` (`:183-201`) | unchanged (the loop sets `deliver` first) | none |
-| `block` (`:204-211`) | unchanged — shows where the run stopped | none |
-| `unblock` (`:215-228`) | unchanged | none |
-| `unblock --release` | cleared, with the claim (`clearClaim`, `:230-232`) | none |
-| `release` (`:235-244`) | cleared, with the claim | none |
-| `close --done` (`:342-356`) | cleared | none |
-| `close --reject` (`:357-366`) | unchanged | none (the controller clears slots to redo, §6.1) |
+| `claim` (`Claim`, `:178`), including a takeover | unchanged — a relaunch reads where the item stopped | none |
+| `deliver` (`Deliver`, `:215`) | unchanged (the delivering agent records `deliver` first) | none |
+| `block` (`Block`, `:231`) | unchanged — shows where the run stopped | none |
+| `unblock` (`Unblock`, `:243`) | unchanged | none |
+| `unblock --release`, `release` (`Release`, `:276`), `park` (`Park`, `:286`), `unpark` (`Unpark`, `:297`) | cleared, with the claim | none |
+| `close --done` (`Close`, `:370`) | cleared | none |
+| `close --reject` | unchanged | none (the controller clears slots to redo, §6.1) |
 | `close --discard` / `--remove` | cleared / file deleted | none |
-| `park` / `unpark` | not reachable with a stage (park needs `triaged` / `new`) | none |
 
-`clearClaim` gains `it.Stage = ""` so every claim-dropping path clears the
-stage in one place.
+`clearClaim` (`:270`, called by `setUnclaimed`, `:261`, and `Park`) gains
+`it.Stage = ""`, so every claim-dropping path clears the stage in one
+place; `Close` clears it for `--done` and `--discard`.
 
 ### 5.6 Display and validation
 
@@ -1092,8 +1202,9 @@ stage in one place.
   (`anthill-cli/internal/tui/nowmode.go:146-152`); widths unchanged
   (stage values fit `nowStatusW` or truncate).
 - **validate** gains:
-  - `stage-coherence` — `stage` set while status is not `in-progress`,
-    `blocked` or `validation`.
+  - `stage-coherence` (warning) — `stage` set while status is not
+    `in-progress`, `blocked` or `validation`. A warning, since no verb
+    refuses a status jump.
   - `work-orphan` (warning) — `work/<dir>` whose name resolves to no item.
   - `slot-conflict` — a slot with both `.md` and `.attach`.
   - `attach-target` — an `.attach` whose target is missing.
@@ -1149,7 +1260,7 @@ versions.
 ### 5.10 Tests (`anthill-cli/test/`)
 
 New e2e files in the harness style of `test/harness_test.go:99-133`:
-`backlog_stage_test.go` (guards, claimant check, Log line, `--clear`,
+`backlog_stage_test.go` (any status, any claimant, Log line, `--clear`,
 `set stage=` refused, clearing on release / unblock --release / close --done),
 `backlog_attach_test.go` (attachable slots, outside-root path, `--replace`
 moving to history, `--detach`), `backlog_work_test.go` (JSON shape with every
@@ -1177,14 +1288,20 @@ in subagents. The invoking session is the run's controller. Invoking
 `delegate` for an item is the authorization to launch the workflow for it.
 
 **1. Preconditions on the item.**
-- It exists and is `triaged` (an untriaged item: run `triage` on it first;
-  `claim` refuses `new` items).
+The CLI accepts the loop's claim on an item in any status, and the claim
+takes over any held claim (`anthill-cli/docs/BACKLOG_V2_SPEC.md:148-170`),
+so these checks are the controller's:
+- The item exists; any status, triaged or not.
 - `## Acceptance` is filled and `verify` is set (a real test, `build`, or
   `none` — it decides the path, and only triage or the user sets it). Missing
-  → fill them through triage before launching; never launch without.
-- Not `in-progress` under another claimant, not `blocked` (unblock first),
-  not in `validation`.
-- Ready, or the user's mission is the greenlight (then `force: true`).
+  → fill them (triage, or the user's word) before launching; never launch
+  without.
+- No live worker holds it: `claimed-by` is empty, `task-loop:<KEY>` (a
+  relaunch), or a handle whose session is dead (`anthill session list
+  --item <KEY>`). Taking over a live worker's item needs the user's say-so.
+- Ready, or the user's mission is the greenlight for it.
+- An item in `validation` is relaunched only after `close --reject`; one in
+  `done` only on the user's word.
 - `.anthill/task-loop/bindings.md` exists and has a recipe for every tested
   mode the item's `verify` names.
 
@@ -1214,7 +1331,9 @@ the task board row with the key. One launch per item; several items may run
 concurrently only on separate checkouts or when their territories do not
 overlap (stages on one checkout share it).
 
-**5. Handle the outcome** (one completion notification per run):
+**5. Handle the outcome** (one completion notification per run). First
+run every argv in `controllerCommands`, in order (they record the block,
+review or escalated stage the run ended on, F-TL-H03); then:
 
 - `delivered` — `anthill backlog show <KEY>`; verify `## Evidence` against
   `## Acceptance` and `verify`. On the tested path the evidence must contain
@@ -1228,23 +1347,24 @@ overlap (stages on one checkout share it).
   file. Relaunch (typically `build` after a spec review, `spec` after a
   research review) on the user's say-so, or on the controller's own
   authority when the agenda records that the user granted it for that gate.
-- `blocked` — read `reason`. `heldClaim: false` → the item was not the
-  loop's to touch; resolve the conflict. Otherwise the item is blocked:
-  diagnose (resource health per bindings, a missing recipe), fix,
-  `anthill backlog unblock <KEY>`, relaunch; or report to the user.
+- `blocked` — read `reason`. `heldClaim: false` → the plan stage never
+  claimed (claim command failed, or the plan agent died); nothing was
+  written. Otherwise the item is now blocked: diagnose (resource health per
+  bindings, a missing recipe), fix, relaunch (the plan claim returns it to
+  `in-progress`); or report to the user.
 - `escalate` — persist the escalation body with the `escalate` skill
   (record file, `block`), decide within the controller's authority or route
   it to the user with the recommendation; on the answer apply it (write it
-  to `instructions.md`, edit `spec.md`, clear slots as needed),
-  `unblock`, relaunch.
+  to `instructions.md`, edit `spec.md`, clear slots as needed), relaunch.
 
 **6. Never.** Hand-write an implementation brief for an item the loop can
-carry; edit `api.md`, `tests.md` or `test-report.md`; deliver on the loop's
-behalf; relaunch past an escalate gate without the user's say-so or a
+carry; edit `api.md`, `tests.md`, `test-report.md` or `evidence.md`; deliver
+on the loop's behalf; relaunch past an escalate gate without the user's say-so or a
 recorded grant.
 
 **Trivial path rule** (stated in the skill): an item whose `verify` calls
-for no tests runs implement → deliver with the build gate as evidence; the
+for no tests is implemented and delivered by the implementer with the build
+gate as evidence; the
 controller does not waive testing for an item whose `verify` calls for
 tests, and no launch argument can.
 
@@ -1391,8 +1511,11 @@ no push | commit to main>
 ## Evidence by role
 - Build gate — implementer. API summary — implementer.
 - Tests compile — test writer.
-- Tests pass — test runner only (test-report.md). The deliverer copies these
-  sections into evidence.md and adds nothing.
+- Tests pass — test runner only (test-report.md).
+- Delivery — the last working agent: the test runner on the tested path
+  (only on a pass), the implementer on the trivial path. It copies these
+  sections into evidence.md and adds nothing; the implementer never delivers
+  an item whose verify calls for tests.
 ```
 
 ### 6.7 Other framework files
@@ -1413,16 +1536,20 @@ no push | commit to main>
 ### 7.1 Files
 
 Add:
-- `workflows/task-loop.js` — §3.11.
+- `workflows/task-loop.js` — §3.12.
 - `agents/lead.md`, `researcher.md`, `explorer.md`, `spec-writer.md`,
-  `reviewer.md`, `implementer.md`, `test-writer.md`, `test-runner.md`,
-  `deliverer.md` — §4.
+  `reviewer.md`, `implementer.md`, `test-writer.md`, `test-runner.md` — §4
+  (`explorer.md` shipped in wave 1).
 - `tests/task-loop.spec.mjs` — loads `workflows/task-loop.js` as text,
   strips the `export const meta` line, and runs the body in a stub harness
   (`agent`, `phase`, `log`, `args` injected) with scripted agent returns, to
-  check control flow: preset resolution, slot skipping, trivial path, each
-  gate mode, fix-loop bounds and classification routing, hard stops with and
-  without the claim, and the return shape. Run by `node --test tests/`
+  check control flow: preset resolution, slot skipping, the brief spec
+  written in the plan call (and the fallback lead call), trivial path with
+  implementer delivery, tested path with runner delivery only on pass,
+  deliver-only calls (F-TL-D05), each gate mode, fix-loop bounds and
+  classification routing, hard stops with and without the claim,
+  `controllerCommands` per outcome, the agent counts of §1.4 (3 and 5), and
+  the return shape. Run by `node --test tests/`
   (`anthill-claude/tests/index.js:1-10`).
 - `tests/agents.spec.mjs` — every `agents/*.md` parses, has the §4.2 model
   and tools, and its body contains the common frame (F-TL-A02).
@@ -1457,10 +1584,11 @@ gains a row-with-stage case.
 
 Each wave lands on a branch in its repo, path-scoped commits tagged ANT-11.
 
-**Wave 1 — P4 probe slice (`anthill-claude`).** Validates the platform
+**Wave 1 — P4 probe slice (`anthill-claude`).** Status: released
+2026-11-29 as plugin 0.7.0; verification pending. Validates the platform
 facts the rest depends on, with no CLI dependency.
 - Files: `agents/explorer.md` (§4.2), `skills/worker-explore/SKILL.md`
-  (§7.2), `workflows/task-loop.js` at v0: resolves `args` (§3.11
+  (§7.2), `workflows/task-loop.js` at v0: resolves `args` (§3.12
   `resolveArgs`), runs one `agent({agentType: 'anthill-claude:explorer',
   schema: STAGE})` on `args.key` with `REPORT TO
   .anthill/backlog/work/<KEY>/context.md` (the explorer reads the item with
@@ -1516,8 +1644,10 @@ at wave 3's `anthill-fw` commit, release CLI 0.3.0 (`release` skill), install.
 
 **Wave 5 — full workflow and role agents (`anthill-claude`).** Depends on
 wave 2 (verbs) and wave 1 (resolution facts).
-- Files: `workflows/task-loop.js` (§3.11 in full), the remaining eight
-  `agents/*.md`, `tests/task-loop.spec.mjs`, `tests/agents.spec.mjs`, Now
+- Files: `workflows/task-loop.js` (§3.12 in full), the remaining seven
+  agents — `agents/lead.md`, `researcher.md`, `spec-writer.md`,
+  `reviewer.md`, `implementer.md`, `test-writer.md`, `test-runner.md` —
+  `tests/task-loop.spec.mjs`, `tests/agents.spec.mjs`, Now
   pane stage (§7.3), `README.md`, `plugin.json` 0.8.0, `CHANGELOG.md`.
   Release 0.8.0.
 - Verify: `node --test tests/` exit 0, covering every branch listed in
@@ -1526,10 +1656,11 @@ wave 2 (verbs) and wave 1 (resolution facts).
 **Wave 6 — dogfood (parent installation).** `anthill sync`, `anthill backlog
 migrate`, derive `.anthill/task-loop/bindings.md` for the parent (Go build
 gate, `go test` unit recipe, `node --test` recipe), then via `delegate`:
-(a) one item whose `verify` is `none` or build-only → `delivered`, stages
-`plan, explore, spec, implement, deliver`, no tester stage; (b) one item with
-a `unit` verify → `delivered` with separate build / compile / test sections
-in `## Evidence`; (c) a `spec` preset run → `outcome: review`, stage
+(a) one item whose `verify` is `none` or build-only → `delivered` by the
+implementer, `agents: 3` (lead with brief spec, explorer, implementer), no
+tester stage; (b) one item with a `unit` verify → `delivered` by the
+test-runner, `agents: 5` with no fix round, separate build / compile / test
+sections in `## Evidence`; (c) a `spec` preset run → `outcome: review`, stage
 `spec-review`, then a `build` relaunch continues from implement; (d) a
 relaunch after killing a run mid-implement continues from the first empty
 slot.
@@ -1543,9 +1674,9 @@ slot.
 | Issue 8 acceptance line | Satisfied by |
 |---|---|
 | A brief that mixes implementation with test writing or test running is rejected by the gate with the reason. | §6.3 (ROLE check cases 3–7), §6.4 (ROLE line); wave 3 verification |
-| A backlog item without validation instructions is built by one worker with the build gate as evidence, with no tester stage. | §3.5 (F-TL-T01, T02 trivial path), §3.3 (F-TL-S06, S07 tested path only), §2.2 F-TL-W19 (`Path: trivial`); wave 6 (a) |
-| A backlog item with validation instructions cannot be closed on evidence produced by the worker that implemented it. | F-TL-I02, I05; §4.2 implementer / deliverer contracts (deliverer refuses without the runner's pass); §6.1 step 5 (`delegate` close check); §6.2, §6.5 (evidence by role); open question Q3 (CLI guard) |
-| The wave workflow runs implement → write-tests → run-tests with a bounded fix loop and reports each stage's evidence separately. | §3.3, §3.7 (F-TL-F01–F05, 2 rounds), §3.10 `evidence` by role, §2.2 F-TL-W19 sections; wave 5 tests, wave 6 (b) |
+| A backlog item without validation instructions is built by one worker with the build gate as evidence, with no tester stage. | §3.5 (F-TL-T01, T02 trivial path): the implementer is the one building agent and delivers with the build gate (F-TL-D01, §4.2 implementer); §3.3 (F-TL-S06, S07 tested path only); §1.4 (3 agents: lead and explorer plan and search, neither builds); F-TL-W19 (`Path: trivial`); wave 6 (a) |
+| A backlog item with validation instructions cannot be closed on evidence produced by the worker that implemented it. | F-TL-I02, I05; §3.9 (F-TL-D01, D03: on the tested path the test-runner delivers, only on its own `Result: pass`; the implementer never delivers a tested item); §4.2 implementer and test-runner contracts; F-TL-W19 (`Test results` is the runner's report); §6.1 step 5 (`delegate` close check); §6.2, §6.5 (evidence by role); open question Q3 (validate rule) |
+| The wave workflow runs implement → write-tests → run-tests with a bounded fix loop and reports each stage's evidence separately. | §3.3, §3.7 (F-TL-F01–F05, 2 rounds), §3.11 `evidence` by role, §2.2 F-TL-W19 sections; wave 5 tests, wave 6 (b) |
 
 ---
 
@@ -1562,18 +1693,20 @@ for (a).
 **Q2. How the explorer writes `context.md`.** Options: (a) a `REPORT TO`
 exception in `worker-explore` and Write granted to the explorer, restricted
 by prompt to that path (§7.2); (b) the explorer stays strictly read-only and
-returns its report in the schema, and a deliverer call writes it to
-`context.md` (one extra haiku call per run, report text passes through the
-script). **Recommendation: (a)** — one agent, one contract; wave 1 confirms
+returns its report in the schema, and the next working agent writes it to
+`context.md` (report text passes through the script; a second role touches
+the explorer's output). **Recommendation: (a)** — one agent, one contract; wave 1 confirms
 it. This spec is written for (a).
 
-**Q3. A mechanical close guard.** Options: (a) rely on the `delegate`
-close check and the deliverer's refusal (§6.1, §4.2); (b) additionally make
-`close --done` refuse (exit 6, `--force` overrides) an item whose work
-directory has a filled `tests` slot but no `test-report` with
-`Result: pass`. **Recommendation: (b)** as a follow-up after wave 6: it
-turns issue 8's third acceptance line into a CLI rule, at the cost of the CLI
-reading the work directory on close.
+**Q3. A mechanical check on runner evidence.** Status verbs record and
+never refuse (`anthill-cli/docs/BACKLOG_V2_SPEC.md:148-170`), so a close
+guard that refuses is out. Options: (a) rely on the `delegate` close check
+and the runner-only delivery (§6.1, §3.9); (b) additionally a `validate`
+rule `runner-evidence` that reports an item in `validation` or `done` whose
+work directory has a filled `tests` slot but no `test-report` with
+`Result: pass`, and `close --done` printing that rule's finding as a warning.
+**Recommendation: (b)** as a follow-up after wave 6: it makes issue 8's third
+acceptance line machine-visible without turning a status verb into a gate.
 
 **Q4. Work directory after close.** Options: (a) keep it until removed by
 hand; (b) `anthill backlog prune` also removes work directories of terminal
@@ -1612,7 +1745,8 @@ if dogfooding shows the rule broken.
 
 ## 11. Files
 
-`anthill-claude`: `workflows/task-loop.js`, `agents/*.md` (9),
+`anthill-claude`: `workflows/task-loop.js`, `agents/*.md` (8: lead, researcher,
+explorer, spec-writer, reviewer, implementer, test-writer, test-runner),
 `skills/worker-explore/SKILL.md`, `hooks/features/now-pane/model.ts` (and its
 render in `hooks/features/now-pane.tsx`), `tests/task-loop.spec.mjs`,
 `tests/agents.spec.mjs`, `tests/now-pane-model.spec.mjs`,
