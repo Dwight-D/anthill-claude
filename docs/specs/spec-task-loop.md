@@ -1,7 +1,7 @@
 # Task loop — Specification
 
 **Feature:** `task-loop`
-**Repos:** `anthill-claude` (workflow + role agents), `anthill-cli` (stage field, work directory verbs), `anthill-fw` (`delegate` skill, supervisor edits, templates)
+**Repos:** `anthill-claude` (workflow, agent types, role contracts), `anthill-cli` (stage field, work directory verbs), `anthill-fw` (`delegate` skill, supervisor edits, templates)
 **Plugin version:** 0.7.0 (wave 1), 0.8.0 (wave 5)
 **Backlog item:** ANT-11 (GitHub `Dwight-D/anthill#8`)
 **Status:** Specified 2026-11-29. Wave 1 released (plugin 0.7.0), verification pending; waves 2–6 not implemented.
@@ -38,7 +38,8 @@ changelogs cite them.
 | **slot** | A named stage output in the work directory (`research`, `requirements`, `instructions`, `context`, `spec`, `api`, `tests`, `test-report`). A slot is **filled** when its file exists and is non-empty, or when an attachment pointer names an existing file. A filled slot means its stage is done; the loop runs only stages whose slot is empty. |
 | **attachment** | A slot filled by pointing at an existing document instead of a copy (`anthill backlog attach`), stored as a pointer file `<slot>.attach`. |
 | **stage** | One step of the loop: `plan`, `research`, `explore`, `spec`, `implement`, `write-tests`, `run-tests`, `deliver`. Each stage is run by one agent call; two stages share a call where §1.4 says so (plan with a brief spec; delivery with the last working stage). The item's current stage is the `stage` frontmatter field (§5.1). |
-| **role** | The fixed contract an agent works under: `lead`, `researcher`, `explorer`, `spec-writer`, `reviewer`, `implementer`, `test-writer`, `test-runner`. Each is one plugin agent definition (§4). |
+| **role** | The fixed contract an agent works under: `lead`, `researcher`, `explorer`, `spec-writer`, `reviewer`, `implementer`, `test-writer`, `test-runner`. Each is prompt text in the workflow script, run on an agent type (§4). |
+| **agent type** | A tool profile shipped in the plugin's `agents/` directory (`explorer`, `thinker`, `coder`, `researcher`, and the opt-in `frontend-tester`, `sheets`). Several roles share a type; the call supplies the role contract, model and effort (§4.1). |
 | **gate** | A checkpoint after `research` and after `spec`, set per launch to `none`, `agent` or `escalate` (§3.6). |
 | **preset** | A named argument set for a common entry point: `research`, `spec`, `build`, `full` (§3.2). |
 | **lead** | The role that makes the loop's judgement calls: it reads the item and the CLI's slot state at `plan` and, in the same call, writes the brief spec on the small-task path; it classifies test failures in the fix loop. It never implements, writes tests or runs tests. |
@@ -51,7 +52,8 @@ changelogs cite them.
 ### 1.2 Invariants
 
 - **F-TL-I01 One agent call, one fresh agent, one role.** Every agent call
-  is one `agent()` with `agentType` set to the role's plugin agent. No agent
+  is one `agent()` with `agentType` set to the role's agent type and the
+  role's contract as the prompt's first part (§4). No agent
   carries two roles and no call reuses an earlier agent's context. A call may
   complete two adjacent steps of the same role (§1.4).
 - **F-TL-I02 The implementer never writes or runs tests.** It produces code,
@@ -116,10 +118,12 @@ verified 2026-11-29) and probes:
 
 ### 1.4 Cost
 
-Each agent start costs about 35–40k tokens before the agent does any work
-(measured 2026-11-29: system prompt, CLAUDE.md files, tool and skill
-definitions). The loop therefore merges steps that one role can do in one
-call:
+An agent pays a start cost before it does any work: its system prompt,
+CLAUDE.md files, and the schemas of every tool and skill it can reach. A
+general-purpose subagent starts at 37.6k tokens (measured 2026-11-29); the
+loop's agent types (§4.1) list only the tools their roles need and carry no
+skill listing, which brings a start to about 9–13k. The loop also merges
+steps that one role can do in one call:
 
 - The plan call of the lead also writes the brief spec when the spec depth
   resolves to `brief`. A `full` spec is a separate spec-writer call.
@@ -132,14 +136,17 @@ call:
 
 Resulting agent starts per run:
 
-| Path | Agents | Count |
-|---|---|---|
-| Trivial path, brief spec | lead, explorer, implementer | 3 |
-| Tested path, brief spec, no fix rounds | lead, explorer, implementer, test-writer, test-runner | 5 |
-| Each fix round | + lead (classify), + implementer or test-writer, + test-runner | +3 |
-| Full spec | + spec-writer | +1 |
-| Research | + researcher | +1 |
-| Each `agent` gate that runs | + reviewer (+ the producer once on `revise`) | +1 or +2 |
+Start cost per type: `explorer` 9.1k (measured); `thinker` ~9k, `coder`
+~13k, `researcher` ~11k (estimates, measured in wave 5).
+
+| Path | Agents (type) | Count | Start cost |
+|---|---|---|---|
+| Trivial path, brief spec | lead (thinker), explorer (explorer), implementer (coder) | 3 | ~31k (3 general-purpose starts: 113k) |
+| Tested path, brief spec, no fix rounds | lead, explorer, implementer, test-writer (coder), test-runner (coder) | 5 | ~57k (5 general-purpose starts: 188k) |
+| Each fix round | + lead (classify), + implementer or test-writer, + test-runner | +3 | +~35k |
+| Full spec | + spec-writer (thinker) | +1 | +~9k |
+| Research | + researcher (researcher) | +1 | +~11k |
+| Each `agent` gate that runs | + reviewer (thinker) (+ the producer once on `revise`) | +1 or +2 | +~9k or more |
 
 A slot filled before launch removes its stage's agent from the count.
 
@@ -655,8 +662,9 @@ const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instruction
 ### 3.12 The script
 
 The script below is normative for control flow; prompt wording may be
-tightened in implementation. Role contracts live in the agent definitions
-(§4); prompts carry only the per-run facts.
+tightened in implementation. Role contracts live at the bottom of the
+script in `roleContract(role)` (F-TL-A04, not shown here); prompt builders
+carry only the per-run facts.
 
 ```js
 export const meta = {
@@ -679,7 +687,17 @@ const PRESETS = {
 }
 const TESTED = ['unit', 'http', 'unity-play', 'ui-flow']
 const MAX_FIX_ROUNDS = 2
-const role = name => `anthill-claude:${name}`
+// Role → agent type, model, effort (§4.2).
+const ROLES = {
+  lead:          { type: 'thinker',    model: 'sonnet', effort: 'medium' },
+  researcher:    { type: 'researcher', model: 'opus',   effort: 'high' },
+  explorer:      { type: 'explorer',   model: 'haiku',  effort: 'low' },
+  'spec-writer': { type: 'thinker',    model: 'opus',   effort: 'high' },
+  reviewer:      { type: 'thinker',    model: 'opus',   effort: 'high' },
+  implementer:   { type: 'coder',      model: 'sonnet', effort: 'medium' },
+  'test-writer': { type: 'coder',      model: 'sonnet', effort: 'medium' },
+  'test-runner': { type: 'coder',      model: 'haiku',  effort: 'low' },
+}
 
 function resolveArgs(raw) {
   const r = raw || {}
@@ -713,9 +731,13 @@ const dir = () => `.anthill/backlog/work/${KEY}`
 const STOP = Symbol('stop')
 const stop = (outcome, fields) => ({ [STOP]: true, outcome, ...fields })
 
-async function call(stageName, roleName, prompt, schema, phaseTitle) {
+async function call(stageName, roleName, facts, schema, phaseTitle) {
   out.agents += 1
-  const r = await agent(prompt, { agentType: role(roleName), schema, label: `${stageName} ${KEY}`, phase: phaseTitle })
+  const spec = ROLES[roleName]
+  const type = roleName === 'test-runner' && out.testModes.includes('ui-flow') ? 'frontend-tester' : spec.type
+  const r = await agent(`${roleContract(roleName)}\n\n${facts}`, {
+    agentType: `anthill-claude:${type}`, model: spec.model, effort: spec.effort,
+    schema, label: `${stageName} ${KEY}`, phase: phaseTitle })
   out.stagesRun.push(stageName)
   return r
 }
@@ -930,15 +952,88 @@ The plan prompt instructs, in order:
 
 ---
 
-## 4. Role agents (plugin `agents/`)
+## 4. Agent types and role contracts
 
-### 4.1 Common frame
+An agent call in the loop combines two things: an **agent type**, a tool
+profile shipped in the plugin's `agents/` directory, and a **role
+contract**, prompt text the workflow script passes in the call together with
+the model and effort. Types decide what an agent can do and what its start
+costs (§1.4); roles decide what it may do and what it must return.
 
-- **F-TL-A01** Each role is one file `anthill-claude/agents/<role>.md` with
-  frontmatter `name`, `description`, `model`, `effort`, `tools`, `skills`
-  and a body that is the role prompt. The workflow references it as
-  `anthill-claude:<role>`.
-- **F-TL-A02** Every role prompt opens with the common frame:
+### 4.1 Agent types (plugin `agents/`)
+
+- **F-TL-A01** Each type is one file `anthill-claude/agents/<type>.md` with
+  frontmatter `name`, `description`, `tools`, and `skills` where the type
+  needs preloaded skills, and a short body: the type frame (F-TL-A02). The
+  workflow references a type as `anthill-claude:<type>` in `agentType` and
+  passes `model` and `effort` on every call; a type's frontmatter `model`,
+  when present, applies only to direct use outside the workflow.
+- **F-TL-A02 Type frame.** A type's body states only what holds for every
+  use of the type: "You are a subagent of type `<type>`. Your prompt carries
+  your role contract and your task; follow the contract. Return only what
+  the prompt asks for." It carries no role rule; every role rule is in the
+  role contract (§4.3).
+- **F-TL-A03** No type has the `Skill` or `Agent` tool. A type that needs a
+  skill gets it preloaded through `skills:`. A `tools:` allowlist is what
+  keeps a type's start cost low: no Artifact, Agent or skill-listing
+  schemas, and no MCP tools except those a type names
+  (`.anthill/supervisor/scratchpad/2026-11-29-lean-agents.md` in the
+  parent installation, findings D1–D2).
+
+| Type | Tools | Skills | Roles | Start cost |
+|---|---|---|---|---|
+| `explorer` | Read, Glob, Grep, Write, Bash | `anthill-claude:worker-explore` | explorer | 9.1k measured |
+| `thinker` | Read, Glob, Grep, Write, Bash | — | lead, spec-writer, reviewer | ~9k est. |
+| `coder` | Read, Glob, Grep, Edit, Write, Bash, PowerShell | — | implementer, test-writer, test-runner | ~13k est. |
+| `researcher` | Read, Glob, Grep, Write, Bash, WebSearch, WebFetch | — | researcher | ~11k est. |
+| `frontend-tester` (opt-in) | the `coder` tools + the `claude-in-chrome` MCP tools | — | test-runner for the `ui-flow` mode | unmeasured |
+| `sheets` (opt-in) | Read, Write, Bash, PowerShell, the Google Sheets MCP tools | `xlsx` | none in the loop | unmeasured |
+
+- `coder` lists both shells, so one type serves every OS; PowerShell is
+  enabled system-wide on the user's machine.
+- `frontend-tester` drives a browser through the Chrome extension's
+  `claude-in-chrome` MCP server, available only in a session started with
+  Chrome enabled (`--chrome` or `/chrome`). The loop uses it for the
+  test-runner when the item's test modes include `ui-flow` (§4.2).
+- `sheets` exists for spreadsheet work outside the loop (CSV to Excel or
+  Google Sheets); its MCP tools exist only when the Google Sheets connector
+  is on in the launching session.
+- Estimated costs are measured in wave 5 against the 37.6k start of a
+  general-purpose subagent.
+
+### 4.2 Role → type → model
+
+| Role | Type | Model | Effort |
+|---|---|---|---|
+| `lead` | `thinker` | sonnet | medium |
+| `researcher` | `researcher` | opus | high |
+| `explorer` | `explorer` | haiku | low |
+| `spec-writer` | `thinker` | opus | high |
+| `reviewer` | `thinker` | opus | high |
+| `implementer` | `coder` | sonnet | medium |
+| `test-writer` | `coder` | sonnet | medium |
+| `test-runner` | `coder`; `frontend-tester` when the test modes include `ui-flow` | haiku | low |
+
+Model tiers: smart = `opus`, mid = `sonnet`, cheap = `haiku`. The script
+holds this table as the `ROLES` constant (§3.12).
+
+A type grants more tools than some of its roles may use (the reviewer's
+`thinker` has Write; the test-runner's `coder` has Edit). The role contract
+states the narrower rule, and the role's inputs never hand it the means for a
+forbidden step (F-TL-F05: the implementer receives no test command).
+
+### 4.3 Role contracts (prompt text in the script)
+
+- **F-TL-A04** Every role contract lives in `workflows/task-loop.js` itself:
+  the script has no filesystem access (F4), so it cannot load prompt files.
+  To keep the control flow readable, all contracts sit at the bottom of the
+  script in one hoisted function, `roleContract(role)`, which returns the
+  common frame (F-TL-A05) followed by that role's contract as a template
+  literal. Each call's prompt is `roleContract(role)` + a blank line + the
+  per-run facts (key, handle, work directory, stage name, slot paths,
+  `DELIVER: yes|no`, fix-round instructions). Prompt builders carry facts
+  only, never a role rule.
+- **F-TL-A05 Common frame** (first part of every role contract):
   - You are one stage of the Anthill task loop for one backlog item. Your
     prompt gives the key, the handle `task-loop:<KEY>`, the work directory
     and the stage name.
@@ -955,24 +1050,23 @@ The plan prompt instructs, in order:
     cannot proceed; `escalate` with the full escalation body (question,
     context, options with trade-offs, recommendation) when a decision is
     beyond your authority.
-- **F-TL-A03** Tool lists use tool names. Whether a plugin agent's `tools`
-  field honours Bash command patterns (`Bash(anthill *)`) is verified in
-  wave 1; where it does not, the restriction stands in the prompt.
+- **F-TL-A06** Whether a type's `tools:` honours Bash command patterns
+  (`Bash(anthill *)`) is not relied on; every command restriction stands in
+  the role contract.
 
-### 4.2 Roles
+The contracts, by role (the column "Backlog verbs" lists verbs beyond
+`work`, `show` and `stage`):
 
-| Role | Model | Effort | Tools | Skills | Writes | Backlog verbs beyond `work`/`show`/`stage` |
-|---|---|---|---|---|---|---|
-| `lead` | sonnet | medium | Read, Glob, Grep, Write, Bash | — | `spec.md` (brief) | `claim` (plan) |
-| `researcher` | opus | high | Read, Glob, Grep, Write, Bash, WebFetch, WebSearch | — | `research.md` | — |
-| `explorer` | haiku | low | Read, Glob, Grep, Write, Bash | `anthill-claude:worker-explore` | `context.md` | — |
-| `spec-writer` | opus | high | Read, Glob, Grep, Write, Bash | — | `spec.md` (full) | — |
-| `reviewer` | opus | high | Read, Glob, Grep, Bash | — | nothing | — |
-| `implementer` | sonnet | medium | Read, Glob, Grep, Edit, Write, Bash | — | code, `api.md`; `evidence.md` (trivial path) | `deliver` (trivial path, `DELIVER: yes`) |
-| `test-writer` | sonnet | medium | Read, Glob, Grep, Edit, Write, Bash | — | test files, `tests.md` | — |
-| `test-runner` | haiku | low | Read, Glob, Grep, Write, Bash | — | `test-report.md`, `evidence.md` | `deliver` (on `Result: pass`, `DELIVER: yes`) |
-
-Model tiers: smart = `opus`, mid = `sonnet`, cheap = `haiku`.
+| Role | Writes | Backlog verbs |
+|---|---|---|
+| `lead` | `spec.md` (brief) | `claim` (plan) |
+| `researcher` | `research.md` | — |
+| `explorer` | `context.md` | — |
+| `spec-writer` | `spec.md` (full) | — |
+| `reviewer` | nothing | — |
+| `implementer` | code, `api.md`; `evidence.md` (trivial path) | `deliver` (trivial path, `DELIVER: yes`) |
+| `test-writer` | test files, `tests.md` | — |
+| `test-runner` | `test-report.md`, `evidence.md` | `deliver` (on `Result: pass`, `DELIVER: yes`) |
 
 **lead** — the loop's judgement.
 - Plan: §3.13, including the brief spec in the same call (`spec.md` at depth
@@ -981,9 +1075,13 @@ Model tiers: smart = `opus`, mid = `sonnet`, cheap = `haiku`.
   `context.md`. Classify: read `test-report.md`, `spec.md`, `api.md`,
   `tests.md` and the test files named in `tests.md`; return the cause and
   instructions for the fixing role, stated as what is wrong against the spec,
-  not as code.
+  not as code. A failing test that `tests.md` does not list is outside the
+  run: classify it `environment` when it also fails without the run's
+  changes, otherwise `product-bug`; never route it to the test-writer
+  (F-TL-F06).
 - Allowed evidence: CLI output it relays.
-- Must not: edit code or tests, run builds or tests, deliver.
+- Must not: edit code or tests, write any file but `spec.md` at depth
+  `brief`, run builds or tests, deliver.
 
 **researcher** — answers open questions.
 - Reads the item, `instructions.md`, `requirements.md`; investigates code,
@@ -992,15 +1090,15 @@ Model tiers: smart = `opus`, mid = `sonnet`, cheap = `haiku`.
 - Must not: edit tracked files, decide product questions (it recommends).
 
 **explorer** — the codebase fact report, under the `worker-explore`
-contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded.
+contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
+`explorer` type.
 - Its prompt is an explore brief in the shape the `explore` skill prescribes
   (`anthill-claude/skills/explore/SKILL.md:12-35`): repo and stack, the task
   (the item and `spec.md` when filled, else `requirements.md`), a numbered
   list of what to find, a 900-word cap — plus a `REPORT TO <dir>/context.md`
   line.
 - It writes its report to `context.md` through the `REPORT TO` clause in
-  `worker-explore` (§7.2): the one file an explorer may write. Its tools
-  exclude Edit.
+  `worker-explore` (§7.2): the one file an explorer may write.
 - Must not: recommend, edit any other file.
 
 **spec-writer** — the full spec.
@@ -1016,7 +1114,7 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded.
   claims about code (spot-checks file:line references), and for a spec,
   F-TL-W15. Returns `pass`, `revise` with concrete findings, or `escalate`
   when the output rests on an undecided product question.
-- Must not: edit any file.
+- Must not: create, edit or delete any file.
 
 **implementer** — the change, and delivery on the trivial path.
 - Reads `spec.md` and `context.md` (and, in a fix round, the lead's
@@ -1039,10 +1137,13 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded.
   tests for conventions. Writes test cases derived from the spec and
   acceptance, not from the implementation; runs the compile gate for tests
   from bindings; commits path-scoped; writes `tests.md` (F-TL-W17).
+- In a fix round: edits only test files listed in this run's `tests.md`
+  (F-TL-F06).
 - Allowed evidence: the tests compile.
 - Must not: read implementation files beyond the signatures `api.md` lists
   (it may open a file `api.md` names to confirm a signature, never to derive
-  expected behaviour); run the tests; edit implementation files; deliver.
+  expected behaviour); run the tests; edit implementation files; weaken or
+  delete a test this run did not write; deliver.
 
 **test-runner** — the run, and delivery on the tested path.
 - Reads `tests.md` `## Recipe` and the recipes in bindings; takes any lease
@@ -1054,8 +1155,9 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded.
   `## Runs`, and the commits from both. Deliver-only mode (F-TL-D05): read
   the passing `test-report.md`, write `evidence.md`, deliver; run nothing.
 - Allowed evidence: the runs' commands, exit codes, counts, output.
-- Must not: edit, create or delete any tracked file; retry a failing test
-  to get a pass; diagnose or fix; deliver on `fail` or `error`.
+- Must not: edit, create or delete any tracked file (its type's Edit tool is
+  not for this role); retry a failing test to get a pass; diagnose or fix;
+  deliver on `fail` or `error`.
 
 `evidence.md` and `test-report.md` live in the untracked work directory, so
 writing them changes no tracked file.
@@ -1464,7 +1566,8 @@ its kind is not evidence.
 
 New file `anthill-fw/.anthill/task-loop/bindings.md`, created in consumers by
 `anthill sync`'s create-if-absent pass
-(`anthill-cli/internal/bootstrap/sync.go:28-50`) and by `anthill init`.
+(`anthill-cli/internal/bootstrap/sync.go:28-50`) and by `anthill scaffold`.
+`anthill init` does not create it.
 Template content:
 
 ```
@@ -1544,9 +1647,10 @@ no push | commit to main>
 
 Add:
 - `workflows/task-loop.js` — §3.12.
-- `agents/lead.md`, `researcher.md`, `explorer.md`, `spec-writer.md`,
-  `reviewer.md`, `implementer.md`, `test-writer.md`, `test-runner.md` — §4
-  (`explorer.md` shipped in wave 1).
+- `agents/thinker.md`, `coder.md`, `researcher.md`, `frontend-tester.md`,
+  `sheets.md` — agent types, §4.1. `agents/explorer.md` (shipped in wave 1)
+  is modified: its body becomes the type frame (F-TL-A02); its explore-role
+  rules move into `roleContract('explorer')`.
 - `tests/task-loop.spec.mjs` — loads `workflows/task-loop.js` as text,
   strips the `export const meta` line, and runs the body in a stub harness
   (`agent`, `phase`, `log`, `args` injected) with scripted agent returns, to
@@ -1558,13 +1662,18 @@ Add:
   `controllerCommands` per outcome, the agent counts of §1.4 (3 and 5), and
   the return shape. Run by `node --test tests/`
   (`anthill-claude/tests/index.js:1-10`).
-- `tests/agents.spec.mjs` — every `agents/*.md` parses, has the §4.2 model
-  and tools, and its body contains the common frame (F-TL-A02).
+- `tests/agents.spec.mjs` — every `agents/*.md` parses, has exactly the
+  §4.1 tools and skills, lists neither `Skill` nor `Agent`, and its body is
+  the type frame (F-TL-A02). `tests/task-loop.spec.mjs` also checks that
+  `ROLES` maps every role to a shipped type, that each `roleContract(role)`
+  starts with the common frame (F-TL-A05) and contains the role's must-not
+  lines (the implementer's no-test rule, F-TL-F06 for lead and test-writer),
+  and that a `ui-flow` item runs the test-runner on `frontend-tester`.
 
 Modify:
 - `skills/worker-explore/SKILL.md` — §7.2.
 - `.claude-plugin/plugin.json` (`:3-4`) — `version`; description appends
-  "the task-loop workflow and its role agents".
+  "the task-loop workflow and its agent types".
 - `README.md` — a `task-loop` feature section.
 - `CHANGELOG.md`.
 
@@ -1594,7 +1703,7 @@ Each wave lands on a branch in its repo, path-scoped commits tagged ANT-11.
 **Wave 1 — P4 probe slice (`anthill-claude`).** Status: released
 2026-11-29 as plugin 0.7.0; verification pending. Validates the platform
 facts the rest depends on, with no CLI dependency.
-- Files: `agents/explorer.md` (§4.2), `skills/worker-explore/SKILL.md`
+- Files: `agents/explorer.md` (§4.1), `skills/worker-explore/SKILL.md`
   (§7.2), `workflows/task-loop.js` at v0: resolves `args` (§3.12
   `resolveArgs`), runs one `agent({agentType: 'anthill-claude:explorer',
   schema: STAGE})` on `args.key` with `REPORT TO
@@ -1610,7 +1719,7 @@ facts the rest depends on, with no CLI dependency.
   explorer with model haiku and `worker-explore` preloaded, and
   `context.md` exists; (V3) two launches with different keys run
   concurrently. Also record: the exact launch name form; whether `tools:
-  Bash(anthill *)` patterns are honoured (F-TL-A03); whether workflow agents
+  Bash(anthill *)` patterns are honoured (F-TL-A06); whether workflow agents
   trigger the supervisor's `PreToolUse` hook (§6.3). Findings go into this
   spec as an amendment before wave 2 starts. If V1 or V2 fails, stop and
   escalate: the fallback is shipping the workflow and agents through the
@@ -1646,19 +1755,30 @@ facts the rest depends on, with no CLI dependency.
 
 **Wave 4 — CLI release (`anthill-cli`).** Re-vendor the embedded template
 at wave 3's `anthill-fw` commit, release CLI 0.3.0 (`release` skill), install.
-- Verify: `anthill version`; `anthill init` in a scratch dir stamps
-  `schema: 4` and creates `.anthill/task-loop/bindings.md`.
+- Verify: `anthill version`; `anthill scaffold` into a scratch dir writes
+  `workstreams.md` stamped `schema: 4` and creates
+  `.anthill/task-loop/bindings.md`; `anthill sync` on a scratch installation
+  without the file creates it.
 
-**Wave 5 — full workflow and role agents (`anthill-claude`).** Depends on
+**Wave 5 — full workflow, agent types and role contracts (`anthill-claude`).** Depends on
 wave 2 (verbs) and wave 1 (resolution facts).
-- Files: `workflows/task-loop.js` (§3.12 in full), the remaining seven
-  agents — `agents/lead.md`, `researcher.md`, `spec-writer.md`,
-  `reviewer.md`, `implementer.md`, `test-writer.md`, `test-runner.md` —
+- Files: `workflows/task-loop.js` (§3.12 in full, with `ROLES` and
+  `roleContract`), the five new agent types — `agents/thinker.md`,
+  `coder.md`, `researcher.md`, `frontend-tester.md`, `sheets.md` — and
+  `agents/explorer.md` reduced to the type frame,
   `tests/task-loop.spec.mjs`, `tests/agents.spec.mjs`, Now
   pane stage (§7.3), `README.md`, `plugin.json` 0.8.0, `CHANGELOG.md`.
   Release 0.8.0.
 - Verify: `node --test tests/` exit 0, covering every branch listed in
-  §7.1.
+  §7.1. Measure each type's start cost (`/context` inside a probe call, or
+  the first-turn input tokens of the agent's transcript) against the 37.6k
+  general-purpose baseline — ANT-13's verify — and write the numbers into
+  §1.4 and §4.1. Record: whether an agent listing `PowerShell` launches in
+  a session where that tool is absent or denied; whether a plugin agent's
+  `tools:` grants `claude-in-chrome` MCP tools (in a session started with
+  Chrome enabled) and the Google Sheets MCP tools. A type that cannot
+  launch or cannot get its MCP tools is reported with the observed
+  behaviour before the release.
 
 **Wave 6 — dogfood (parent installation).** `anthill sync`, `anthill backlog
 migrate`, derive `.anthill/task-loop/bindings.md` for the parent (Go build
@@ -1681,8 +1801,8 @@ slot.
 | Issue 8 acceptance line | Satisfied by |
 |---|---|
 | A brief that mixes implementation with test writing or test running is rejected by the gate with the reason. | §6.3 (ROLE check cases 3–7), §6.4 (ROLE line); wave 3 verification |
-| A backlog item without validation instructions is built by one worker with the build gate as evidence, with no tester stage. | §3.5 (F-TL-T01, T02 trivial path): the implementer is the one building agent and delivers with the build gate (F-TL-D01, §4.2 implementer); §3.3 (F-TL-S06, S07 tested path only); §1.4 (3 agents: lead and explorer plan and search, neither builds); F-TL-W19 (`Path: trivial`); wave 6 (a) |
-| A backlog item with validation instructions cannot be closed on evidence produced by the worker that implemented it. | F-TL-I02, I05; §3.9 (F-TL-D01, D03: on the tested path the test-runner delivers, only on its own `Result: pass`; the implementer never delivers a tested item); §4.2 implementer and test-runner contracts; F-TL-W19 (`Test results` is the runner's report); §6.1 step 5 (`delegate` close check); §6.2, §6.5 (evidence by role); open question Q3 (validate rule) |
+| A backlog item without validation instructions is built by one worker with the build gate as evidence, with no tester stage. | §3.5 (F-TL-T01, T02 trivial path): the implementer is the one building agent and delivers with the build gate (F-TL-D01, §4.3 implementer); §3.3 (F-TL-S06, S07 tested path only); §1.4 (3 agents: lead and explorer plan and search, neither builds); F-TL-W19 (`Path: trivial`); wave 6 (a) |
+| A backlog item with validation instructions cannot be closed on evidence produced by the worker that implemented it. | F-TL-I02, I05; §3.9 (F-TL-D01, D03: on the tested path the test-runner delivers, only on its own `Result: pass`; the implementer never delivers a tested item); §4.3 implementer and test-runner contracts; F-TL-W19 (`Test results` is the runner's report); §6.1 step 5 (`delegate` close check); §6.2, §6.5 (evidence by role); open question Q3 (validate rule) |
 | The wave workflow runs implement → write-tests → run-tests with a bounded fix loop and reports each stage's evidence separately. | §3.3, §3.7 (F-TL-F01–F05, 2 rounds), §3.11 `evidence` by role, §2.2 F-TL-W19 sections; wave 5 tests, wave 6 (b) |
 
 ---
@@ -1740,20 +1860,24 @@ the `dispatch-loop` tier, a subagent, cannot (F2). **Recommendation: (b)**
 as a follow-up after wave 6, with `dispatch-receive` kept for subagent
 dispatchers until a launcher path exists.
 
-**Q8. Bash restriction for role agents.** If wave 1 shows plugin agent
-`tools` ignore command patterns, the implementer can technically run a test
-command. Options: (a) prompt rule plus structural absence of test commands in
-its inputs (this spec); (b) a plugin `PreToolUse` hook keyed on the agent
-type that rejects test-runner commands for `anthill-claude:implementer`,
-using the recipe commands from bindings. **Recommendation: (a)** now, (b)
-if dogfooding shows the rule broken.
+**Q8. Enforcing narrower role rules on a shared type.** The implementer,
+test-writer and test-runner share the `coder` type, so each can technically
+run a test command or edit a file its role forbids; plugin agents ignore
+`hooks` (lean-agents finding D2), so no per-agent hook can stop it. Options:
+(a) the role contract plus the structural absence of test commands in the
+implementer's inputs (this spec); (b) a session-level `PreToolUse` hook in
+the plugin's `hooks/hooks.json` that reads the calling agent's prompt marker
+(`ROLE: implementer`) and rejects test-recipe commands from bindings;
+(c) a separate type per role, trading start cost and type count for
+tool-level enforcement. **Recommendation: (a)** now, (b) if dogfooding shows
+a role rule broken.
 
 ---
 
 ## 11. Files
 
-`anthill-claude`: `workflows/task-loop.js`, `agents/*.md` (8: lead, researcher,
-explorer, spec-writer, reviewer, implementer, test-writer, test-runner),
+`anthill-claude`: `workflows/task-loop.js`, `agents/*.md` (6 types: explorer,
+thinker, coder, researcher, frontend-tester, sheets),
 `skills/worker-explore/SKILL.md`, `hooks/features/now-pane/model.ts` (and its
 render in `hooks/features/now-pane.tsx`), `tests/task-loop.spec.mjs`,
 `tests/agents.spec.mjs`, `tests/now-pane-model.spec.mjs`,
