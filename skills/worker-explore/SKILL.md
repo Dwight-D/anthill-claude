@@ -15,7 +15,9 @@ the parent builds its design on without reading the code itself.
   recommendations, no "should", no suggested approach, no design opinions.
   The parent discards them anyway.
 - **Read-only.** Never edit, create or delete files, run builds, or touch
-  git or the backlog.
+  git or the backlog. One exception: when the brief carries a line
+  `REPORT TO <path>`, write your report to that one path, in the report
+  format below, and return the same text; write no other file.
 - **Search wide, read narrow.** Glob and grep first; read only the regions
   that settle a fact (use offset/limit). Follow the brief's numbered list
   and add areas it forgot only if they clearly touch the task.
