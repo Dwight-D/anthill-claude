@@ -385,12 +385,12 @@ the item's Acceptance names no check.
 }
 ```
 
-- **F-TL-L05** `models` and `efforts` override the �4.2 table for this run
-  only. Each is an object whose keys are role names from �4.2 and whose
+- **F-TL-L05** `models` and `efforts` override the §4.2 table for this run
+  only. Each is an object whose keys are role names from §4.2 and whose
   values are non-empty strings (efforts: one of the listed levels). The
   overrides apply to every agent call of the named role, fix rounds
   included. An unknown role, a non-object or a non-string value ends the run
-  at once with `outcome: blocked`, `reason: "bad args: �"`. Examples:
+  at once with `outcome: blocked`, `reason: "bad args: …"`. Examples:
   `models: { 'spec-writer': 'fable' }` (spec with fable);
   `models: { 'spec-writer': 'sonnet' }` (spec with sonnet);
   `specDepth: 'brief', models: { implementer: 'opus' }` (brief spec, opus
@@ -604,6 +604,7 @@ const GATE = { type: 'object', required: ['command', 'exitCode'],
   properties: { command: STR, exitCode: { type: 'integer' }, tail: STR } }
 const CHECK = { type: 'object', required: ['check', 'command', 'exitCode', 'passed'],
   properties: { check: STR, command: STR, exitCode: { type: 'integer' }, passed: BOOL, tail: STR } }
+// IMPLEMENT adds required `branch: STR` (the work branch the implementer confirmed)
 const DELIVERY = { type: 'object', required: ['ran', 'exitCode'],       // present when DELIVER: yes
   properties: { ran: BOOL, exitCode: { type: 'integer' }, detail: STR } }
 const ESCALATION = { type: 'object', required: ['question', 'context', 'options', 'recommendation'],
@@ -695,6 +696,7 @@ const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instruction
     acceptance: { by: 'implementer' | 'test-runner', checks: [...] },  // F-TL-D06
   },
   commits: ['abc1234'],
+  branch: 'task-loop-ANT-11',      // the implementer's confirmed work branch; '' before implement
   workDir: '.anthill/backlog/work/ANT-11',
   reviewFile: '.anthill/backlog/work/ANT-11/spec.md',  // outcome review
   reason: '…',                                          // outcome blocked
@@ -1185,10 +1187,19 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
 
 **implementer** — the change, and delivery on the trivial path.
 - Reads `spec.md` and `context.md` (and, in a fix round, the lead's
-  instructions and the failure excerpts in its prompt); implements; runs the
-  build gate from bindings until it passes; commits path-scoped with the key
-  in the message, per the branch policy in bindings; writes `api.md`
-  (F-TL-W16) last.
+  instructions and the failure excerpts in its prompt). Before the first
+  change it creates and checks out the work branch the branch policy in
+  bindings names (`task-loop-<KEY>`; no-op when already checked out),
+  confirms it with `git branch --show-current`, and never commits on `main`.
+  It implements; runs the build gate from bindings until it passes; commits
+  path-scoped with the key in the message; writes `api.md` (F-TL-W16) last.
+  It returns the confirmed branch name as `branch` (required string in the
+  implementer schema; the script does not validate the name), and the run's
+  return value carries it as `branch`.
+- File content changes only through the Edit and Write tools. Bash and
+  PowerShell never write tracked content (no `Set-Content`, `Out-File`,
+  redirection, `tee`, `sed -i`); an existing file keeps its encoding and line
+  endings. The implementer and the test-writer carry this rule.
 - With `DELIVER: yes` (trivial path only): delivers per F-TL-D02 —
   `evidence.md` with `Path: trivial`, the `## Build gate` and `## Commits`
   sections copied from `api.md`, and `## Acceptance checks`. Before writing
@@ -1212,7 +1223,9 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
   `verify` and `## Acceptance`, the test recipes in bindings, and existing
   tests for conventions. Writes test cases derived from the spec and
   acceptance, not from the implementation; runs the compile gate for tests
-  from bindings; commits path-scoped; writes `tests.md` (F-TL-W17).
+  from bindings; commits path-scoped; writes `tests.md` (F-TL-W17). It works
+  on the item's work branch (`task-loop-<KEY>`), checks
+  `git branch --show-current` before committing, and never commits on `main`.
 - In a fix round: edits only test files listed in this run's `tests.md`
   (F-TL-F06).
 - Allowed evidence: the tests compile.
@@ -1223,7 +1236,8 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
 
 **test-runner** — the run, and delivery on the tested path.
 - Reads `tests.md` `## Recipe`, the recipes in bindings and the item's
-  `## Acceptance`; takes any lease the recipe names, per
+  `## Acceptance`; verifies the work branch (`task-loop-<KEY>`) is checked
+  out with `git branch --show-current`; takes any lease the recipe names, per
   `.anthill/resources.md`; runs each recipe; releases the lease; runs the
   acceptance checks (F-TL-D06; a check whose command is a recipe run already
   recorded is taken from that run); writes `test-report.md` (F-TL-W18).
