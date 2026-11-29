@@ -9,6 +9,7 @@ Claude Code mods (a Claude Code plugin) for Anthill sessions: UI, hooks, and oth
 - **session-correlation** — records which Claude Code session (and subagent) works which backlog item in the anthill sessions ledger (see below).
 - **now-pane** — a docked "Anthill" pane listing the installation's active and validation backlog items, key chips under transcript rows that mention an item (`ANT-74` or `¤ah:ANT-74`), a detail view, a status-line count and the `/ant` command (see below).
 - **skills** — `explore` and `worker-explore`: codebase discovery delegated to a cheap haiku explorer, which returns a facts-only summary (see below).
+- **task-loop** — the `anthill-claude:task-loop` workflow and its agent types: carries one backlog item through plan, research, explore, spec, implement, write-tests and run-tests to delivery, one role agent per stage (see below).
 - **spark-nodes** — chips under messages that mention a Spark node as `¤sp:n` or `¤sp:PROJ-n`; pressing one opens a box with the node's title, type and summary, and "Show content" fetches the full content on demand (see below). Colors come from `hooks/theme.ts`.
 
 ### skills
@@ -17,6 +18,29 @@ The plugin ships two skills in `skills/`, loaded from the plugin root on install
 
 - `explore` (parent side) — spawns a haiku `Explore` subagent with a self-contained brief and works from its fact report. Invoked by agents on their own or by the user as `/explore`.
 - `worker-explore` (explorer side) — the report contract the explorer follows (facts only, read-only, numbered sections, length cap). Agent-only; invoked as the first line of the explorer brief.
+
+### task-loop
+
+A Workflow script, `workflows/task-loop.js`, launched from the main session (normally by the framework's `delegate` skill) as `anthill-claude:task-loop` with an `args` object:
+
+```js
+{ key: 'ANT-11', preset: 'build', until: 'end', gates: { research: 'none', spec: 'none' }, specDepth: 'auto' }
+```
+
+Only `key` is required. Presets: `build` (default), `spec`, `research`, `full`. `until` is one of `research | spec | implement | end`; `gates` entries are `none | agent | escalate`; `specDepth` is `auto | full | brief`. It returns `{outcome: 'delivered' | 'review' | 'blocked' | 'escalate', key, stage, path, testModes, stagesRun, agents, fixRounds, deliveredBy, evidence, commits, workDir, controllerCommands, heldClaim, ...}`; the controller runs `controllerCommands` in order. Stage outputs live in the item's untracked work directory `.anthill/backlog/work/<KEY>/`; a relaunch continues from the first empty slot. Needs `anthill` 0.3.0+ and, for tested items, `.anthill/task-loop/bindings.md`.
+
+Agent types in `agents/` (tool profiles; the roles, models and efforts are set by the workflow):
+
+| Type | Tools | Roles |
+| --- | --- | --- |
+| `explorer` | Read, Glob, Grep, Write, Bash; skill `worker-explore` | explorer |
+| `thinker` | Read, Glob, Grep, Write, Bash | lead, spec-writer, reviewer |
+| `coder` | Read, Glob, Grep, Edit, Write, Bash, PowerShell | implementer, test-writer, test-runner |
+| `researcher` | Read, Glob, Grep, Write, Bash, WebSearch, WebFetch | researcher |
+| `frontend-tester` | `coder` tools + `claude-in-chrome` MCP tools | test-runner for `ui-flow` items (session started with Chrome) |
+| `sheets` | Read, Write, Bash, PowerShell, Google Sheets MCP tools; skill `xlsx` | none in the loop (spreadsheet work) |
+
+The Now pane shows `<status> · <stage>` on an item row while it carries a stage.
 
 ### language-sanitization
 

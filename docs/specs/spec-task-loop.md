@@ -1701,7 +1701,11 @@ gains a row-with-stage case.
 Each wave lands on a branch in its repo, path-scoped commits tagged ANT-11.
 
 **Wave 1 — P4 probe slice (`anthill-claude`).** Status: released
-2026-11-29 as plugin 0.7.0; verification pending. Validates the platform
+2026-11-29 as plugin 0.7.0; verified 2026-11-29. Results: the launch name
+`anthill-claude:task-loop` with an `args` object works (V1); `agentType:
+'anthill-claude:explorer'` resolved on claude-haiku-5-5 with `worker-explore`
+preloaded (V2); two launches ran concurrently (V3); one explorer agent's total
+cost was 16-24k tokens. Validates the platform
 facts the rest depends on, with no CLI dependency.
 - Files: `agents/explorer.md` (§4.1), `skills/worker-explore/SKILL.md`
   (§7.2), `workflows/task-loop.js` at v0: resolves `args` (§3.12
