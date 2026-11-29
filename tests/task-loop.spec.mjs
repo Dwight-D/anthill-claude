@@ -25,6 +25,7 @@ const ok = (extra = {}) => ({ status: 'done', reason: '', summary: 's', ...extra
 const gate = (exitCode = 0) => ({ command: 'build', exitCode, tail: '' })
 const ESC = { question: 'q', context: 'c', options: [{ option: 'a', tradeoff: 't' }], recommendation: 'a' }
 const DELIVERED = { delivery: { ran: true, exitCode: 0 } }
+const NOT_DELIVERING = { delivery: { ran: false, exitCode: 0 } }
 const PASS = { result: 'pass', summary: 'all green', runs: [{ recipe: 'unit', command: 'RUN-CMD-XYZ', exitCode: 0, passed: 3, failed: 0 }] }
 const FAIL = { result: 'fail', summary: 'FAILED-TEST-NAME boom', runs: [{ recipe: 'unit', command: 'RUN-CMD-XYZ', exitCode: 1, passed: 2, failed: 1 }] }
 const REVIEW_PASS = { verdict: 'pass', findings: [], summary: '' }
@@ -36,10 +37,10 @@ const defaults = {
   spec: () => ok(),
   'review-research': () => REVIEW_PASS,
   'review-spec': () => REVIEW_PASS,
-  implement: c => ({ ...ok({ buildGate: gate(), commits: ['impl1'] }), ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : {}) }),
+  implement: c => ({ ...ok({ buildGate: gate(), commits: ['impl1'] }), ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : NOT_DELIVERING) }),
   deliver: () => ({ ...ok({ buildGate: gate(), commits: [] }), ...DELIVERED }),
   'write-tests': () => ok({ compileGate: gate(), files: ['t.spec'], commits: ['tests1'] }),
-  'run-tests': c => ({ ...PASS, ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : {}) }),
+  'run-tests': c => ({ ...PASS, ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : NOT_DELIVERING) }),
   classify: () => ({ cause: 'product-bug', rationale: 'why', instructions: 'fix it' }),
 }
 
@@ -320,7 +321,7 @@ test('a recorded <stage>-review means the controller reviewed it: the gate count
 
 // ---------------------------------------------------------------- fix loop (§3.7)
 
-const failThenPass = { 'run-tests': c => (c.n === 1 ? FAIL : { ...PASS, ...DELIVERED }) }
+const failThenPass = { 'run-tests': c => (c.n === 1 ? { ...FAIL, ...NOT_DELIVERING } : { ...PASS, ...DELIVERED }) }
 const tested = () => plan({ testModes: ['unit'] })
 
 test('product-bug: the implementer fixes (no delivery, no test commands), the runner re-runs and delivers', async () => {
@@ -707,4 +708,46 @@ test('F-TL-D06 tested deliver-only guard: copied checks that did not pass block 
   })
   assert.equal(r.outcome, 'blocked')
   assert.match(r.reason, /^acceptance check failed:/)
+})
+
+// ---------------------------------------------------------------- delivery required (ANT-20)
+
+test('ANT-20: IMPLEMENT and RUN_TESTS schemas require delivery; DELIVERY requires ran and exitCode', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  const impl = calls.find(c => c.stage === 'implement').opts.schema
+  const runTests = calls.find(c => c.stage === 'run-tests').opts.schema
+  assert.ok(impl.required.includes('delivery'))
+  assert.ok(runTests.required.includes('delivery'))
+  for (const s of [impl, runTests]) {
+    assert.ok(s.properties.delivery.required.includes('ran'))
+    assert.ok(s.properties.delivery.required.includes('exitCode'))
+    assert.equal(s.properties.delivery.properties.ran.type, 'boolean')
+    assert.equal(s.properties.delivery.properties.exitCode.type, 'integer')
+  }
+})
+
+test('ANT-20: a delivering call returning {ran:true, exitCode:0} ends delivered (trivial and tested)', async () => {
+  let x = await run(withKey())
+  assert.equal(x.r.outcome, 'delivered')
+  x = await run(withKey(), { plan: tested })
+  assert.equal(x.r.outcome, 'delivered')
+  assert.equal(x.r.deliveredBy, 'test-runner')
+})
+
+test('ANT-20: ran:false on a delivering call ends blocked with the existing reason', async () => {
+  let x = await run(withKey(), { implement: ok({ buildGate: gate(), commits: [], ...NOT_DELIVERING }) })
+  assert.equal(x.r.outcome, 'blocked')
+  assert.equal(x.r.reason, 'deliver by implementer failed: not run')
+  x = await run(withKey(), { plan: tested, 'run-tests': { ...PASS, ...NOT_DELIVERING } })
+  assert.equal(x.r.outcome, 'blocked')
+  assert.equal(x.r.reason, 'deliver by test-runner failed: not run')
+})
+
+test('ANT-20: non-delivering calls carry DELIVER: no and the contracts state delivery is always returned', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  const impl = calls.find(c => c.stage === 'implement')
+  assert.ok(impl.prompt.includes('DELIVER: no'))
+  for (const c of [impl, calls.find(c => c.stage === 'run-tests')]) {
+    assert.match(c.prompt, /ran:\s*false/, c.stage)
+  }
 })
