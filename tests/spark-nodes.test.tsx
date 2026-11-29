@@ -66,7 +66,7 @@ const engine = (on: Parameters<TestBody>[1]): Flags => {
   })
   // Honors `after`: only the rows behind that uuid (a ranged read carries uuids).
   on('session.messages', (_, e) => {
-    const args = e as { after?: string }
+    const args = (e ?? {}) as { after?: string }
     if (args.after === undefined) return { value: flags.messages }
     const at = flags.messages.findIndex(m => m.uuid === args.after)
     return { value: at < 0 ? { deny: 'gone' } : flags.messages.slice(at + 1) }

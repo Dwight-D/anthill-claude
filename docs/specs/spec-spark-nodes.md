@@ -199,17 +199,19 @@ ui.render"). All fetching is started from event hooks or button handlers.
 **F-SPK-F01 — Triggers**
 | Event | Condition | Messages scanned |
 |---|---|---|
-| `session.start` | always | `$.session.messages({ last: 200 })` |
-| `turn.complete` | main loop only (`e.agentId === undefined`) | `$.session.messages({ after: lastSeenUuid })` when a uuid is held; else (or when the read answers `{ deny }`) `$.session.messages({ last: 50 })` |
+| `session.start` | always | the last 200 messages of `$.session.messages()` |
+| `turn.complete` | main loop only (`e.agentId === undefined`) | the messages after `lastSeenUuid` in `$.session.messages()` when a uuid is held and found; otherwise the last 50 |
 | `prompt.submit` | `e.origin.kind === 'composer'`, `e.command` absent, `e.isMeta` not true | `e.text` only (so a prompt's chips appear before the turn ends) |
 
 Each hook returns `next(e)` unchanged and starts the scan detached
 (`void scan(...)`); a hook never awaits the CLI. Each hook carries a
 `.catch(($, e, next) => next(e))` so a failure never blocks the event.
 
-`lastSeenUuid` is a module variable set to the `uuid` of the last message a
-ranged read returned (a hot reload loses it; the `last: 50` fallback covers
-that). Every message's `text` (role `user` or `assistant`) is passed through
+`$.session.messages()` takes no range argument (only `{ agentId, as }`); it
+returns the transcript and the scan cuts its window client-side. A `{ deny }`
+answer ends the scan. `lastSeenUuid` is a module variable set to the `uuid` of
+the last message a scan read (a hot reload loses it, and messages may carry no
+`uuid`; the last-50 window covers both). Every message's `text` (role `user` or `assistant`) is passed through
 `extractMentions` (so each message is capped at 12); the union, in order, is
 cut to the first 200 keys per scan.
 
@@ -472,7 +474,7 @@ comment citing `claude-code.d.ts` `ThemeKey`); and a source scan of
 kit as in `tests/now-pane.test.tsx`). The engine stub answers `process.run` by
 exact argv (joined with spaces), records every call, and can be switched to
 reject (missing binary), to exit 1, or to answer the old-Spark content error.
-`session.messages` is stubbed to return messages whose `text` mentions keys.
+`session.messages` is stubbed (called with no argument) to return messages whose `text` mentions keys.
 Cases:
 1. After `session.start` + one `turn.complete`, mounting an `AssistantMessage`
    with text `see [2] and [3] but not arr[1] or [99]` (Spark knows 2 and 3)
