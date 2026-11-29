@@ -109,10 +109,10 @@ test('research preset: research always runs, then a review stop on research.md; 
 })
 
 test('full preset: research only when the lead says so; agent gates review research and spec', async () => {
-  const withRes = await run(withKey({ preset: 'full' }), { plan: () => plan({ needsResearch: true }) })
+  const withRes = await run(withKey({ preset: 'full' }), { plan: () => plan({ needsResearch: true, wroteBriefSpec: false }) })
   assert.deepEqual(withRes.stages, ['plan', 'research', 'review-research', 'explore', 'spec', 'review-spec', 'implement'])
   assert.equal(withRes.r.outcome, 'delivered')
-  const without = await run(withKey({ preset: 'full' }), { plan: () => plan({ needsResearch: false }) })
+  const without = await run(withKey({ preset: 'full' }), { plan: () => plan({ needsResearch: false, wroteBriefSpec: false }) })
   assert.deepEqual(without.stages, ['plan', 'explore', 'spec', 'review-spec', 'implement'])
 })
 
