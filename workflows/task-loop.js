@@ -113,7 +113,20 @@ function resolveArgs(raw) {
     if (!['none', 'agent', 'escalate'].includes(gates[g])) return { error: `bad gate ${g}=${gates[g]}` }
   const specDepth = r.specDepth || p.specDepth
   if (!['auto', 'full', 'brief'].includes(specDepth)) return { error: `bad specDepth ${specDepth}` }
-  return { key: r.key, preset, until, gates, specDepth, research: p.research }
+  const roles = {}
+  for (const k of Object.keys(ROLES)) roles[k] = { ...ROLES[k] }
+  for (const [field, arg, allowed] of [['model', 'models', null], ['effort', 'efforts', ['low', 'medium', 'high', 'xhigh', 'max']]]) {
+    const o = r[arg]
+    if (o === undefined || o === null) continue
+    if (typeof o !== 'object' || Array.isArray(o)) return { error: `${arg} must be an object` }
+    for (const [role, v] of Object.entries(o)) {
+      if (!Object.prototype.hasOwnProperty.call(ROLES, role)) return { error: `${arg}: unknown role ${role}` }
+      if (typeof v !== 'string' || !v) return { error: `${arg}.${role} must be a non-empty string` }
+      if (allowed && !allowed.includes(v)) return { error: `${arg}.${role}: bad effort ${v}` }
+      roles[role][field] = v
+    }
+  }
+  return { key: r.key, preset, until, gates, specDepth, research: p.research, roles }
 }
 
 // Spec depth for an empty spec slot (F-TL-P02).
@@ -127,7 +140,8 @@ let KEY = a.key
 const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, testModes: [],
               stagesRun: [], agents: 0, fixRounds: 0, deliveredBy: null, evidence: {}, commits: [],
               followups: [], controllerCommands: [], heldClaim: false, takenOverFrom: '',
-              workDir: `.anthill/backlog/work/${KEY}` }
+              workDir: `.anthill/backlog/work/${KEY}`,
+              models: Object.fromEntries(Object.entries(a.roles).map(([k, v]) => [k, v.model])) }
 const classifications = []
 let lastReport = null
 const handle = () => `task-loop:${KEY}`
@@ -144,7 +158,7 @@ function recordChecks(r, by) {
 
 async function call(stageName, roleName, facts, schema, phaseTitle) {
   out.agents += 1
-  const spec = ROLES[roleName]
+  const spec = a.roles[roleName]
   const type = roleName === 'test-runner' && out.testModes.includes('ui-flow') ? 'frontend-tester' : spec.type
   const r = await agent(`${roleContract(roleName)}\n\n${facts}`, {
     agentType: `anthill-claude:${type}`, model: spec.model, effort: spec.effort,

@@ -380,8 +380,21 @@ the item's Acceptance names no check.
     spec: 'none',
   },
   specDepth: 'auto',             // optional override: auto | full | brief
+  models:  { 'spec-writer': 'fable' },   // optional: role -> model, per run
+  efforts: { implementer: 'high' },      // optional: role -> low | medium | high | xhigh | max
 }
 ```
+
+- **F-TL-L05** `models` and `efforts` override the ง4.2 table for this run
+  only. Each is an object whose keys are role names from ง4.2 and whose
+  values are non-empty strings (efforts: one of the listed levels). The
+  overrides apply to every agent call of the named role, fix rounds
+  included. An unknown role, a non-object or a non-string value ends the run
+  at once with `outcome: blocked`, `reason: "bad args: …"`. Examples:
+  `models: { 'spec-writer': 'fable' }` (spec with fable);
+  `models: { 'spec-writer': 'sonnet' }` (spec with sonnet);
+  `specDepth: 'brief', models: { implementer: 'opus' }` (brief spec, opus
+  implementer).
 
 - **F-TL-L03** Arguments are resolved as: preset defaults (ยง3.2), then each
   explicitly given field overrides. An unknown preset, field value or a
@@ -673,6 +686,7 @@ const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instruction
   stagesRun: ['plan', 'explore', 'implement', 'write-tests', 'run-tests'],
   agents: 5,                       // agent starts in this launch (ยง1.4)
   fixRounds: 0,
+  models: { lead: 'sonnet', implementer: 'sonnet', ... },  // role -> model used this run, all roles
   deliveredBy: 'test-runner' | 'implementer' | null,
   evidence: {                      // per producing role; absent parts omitted
     build:   { by: 'implementer', command, exitCode },
@@ -1063,6 +1077,9 @@ costs (ยง1.4); roles decide what it may do and what it must return.
 | `implementer` | `coder` | sonnet | medium |
 | `test-writer` | `coder` | sonnet | medium |
 | `test-runner` | `coder`; `frontend-tester` when the test modes include `ui-flow` | haiku | low |
+
+Launch args `models` / `efforts` (F-TL-L05) replace a role's model / effort
+for the run; the table above gives the defaults.
 
 Model tiers: smart = `opus`, mid = `sonnet`, cheap = `haiku`. The script
 holds this table as the `ROLES` constant (ยง3.12).

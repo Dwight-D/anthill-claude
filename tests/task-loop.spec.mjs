@@ -751,3 +751,91 @@ test('ANT-20: non-delivering calls carry DELIVER: no and the contracts state del
     assert.match(c.prompt, /ran:\s*false/, c.stage)
   }
 })
+
+// ---------------------------------------------------------------- ANT-19: models / efforts overrides
+
+test('ANT-19: models override hits only the named role; others keep defaults', async () => {
+  const { calls } = await run(withKey({ preset: 'spec', models: { 'spec-writer': 'fable' } }), { plan: () => plan({ wroteBriefSpec: false }) })
+  assert.equal(calls.find(c => c.stage === 'spec').opts.model, 'fable')
+  assert.equal(calls.find(c => c.stage === 'plan').opts.model, 'sonnet')
+  assert.equal(calls.find(c => c.stage === 'explore').opts.model, 'haiku')
+})
+
+test('ANT-19: an implementer override applies to the implement call and to product-bug fix rounds', async () => {
+  const { calls, r } = await run(withKey({ models: { implementer: 'opus' } }), { plan: tested, ...failThenPass })
+  const impl = calls.filter(c => c.stage === 'implement')
+  assert.equal(impl.length, 2)
+  for (const c of impl) assert.equal(c.opts.model, 'opus')
+  assert.equal(calls.find(c => c.stage === 'write-tests').opts.model, 'sonnet')
+  assert.equal(r.fixRounds, 1)
+})
+
+test('ANT-19: a test-writer override applies to test-bug fix rounds', async () => {
+  const { calls } = await run(withKey({ models: { 'test-writer': 'opus' } }), {
+    plan: tested, ...failThenPass,
+    classify: { cause: 'test-bug', rationale: 'r', instructions: 'i' },
+  })
+  const tw = calls.filter(c => c.stage === 'write-tests')
+  assert.equal(tw.length, 2)
+  for (const c of tw) assert.equal(c.opts.model, 'opus')
+})
+
+test('ANT-19: efforts override applies per role, including fix rounds', async () => {
+  const { calls } = await run(withKey({ efforts: { implementer: 'high' } }), { plan: tested, ...failThenPass })
+  for (const c of calls.filter(c => c.stage === 'implement')) assert.equal(c.opts.effort, 'high')
+  assert.equal(calls.find(c => c.stage === 'plan').opts.effort, 'medium')
+  assert.equal(calls.find(c => c.stage === 'write-tests').opts.effort, 'medium')
+})
+
+test('ANT-19: no models/efforts (absent or null) leaves defaults unchanged', async () => {
+  for (const extra of [{}, { models: null, efforts: null }]) {
+    const { calls } = await run(withKey(extra), { plan: tested })
+    assert.equal(calls.find(c => c.stage === 'implement').opts.model, 'sonnet')
+    assert.equal(calls.find(c => c.stage === 'implement').opts.effort, 'medium')
+    assert.equal(calls.find(c => c.stage === 'run-tests').opts.model, 'haiku')
+  }
+})
+
+test('ANT-19: overrides do not leak between runs', async () => {
+  await run(withKey({ models: { implementer: 'opus' } }))
+  const { calls } = await run(withKey())
+  assert.equal(calls.find(c => c.stage === 'implement').opts.model, 'sonnet')
+})
+
+test('ANT-19: bad models/efforts end the run blocked with bad args, before any agent', async () => {
+  const bad = [
+    { models: { nobody: 'opus' } }, { models: { implementer: 5 } }, { models: { implementer: '' } },
+    { models: 'opus' }, { models: ['opus'] }, { models: 3 },
+    { efforts: { nobody: 'high' } }, { efforts: { implementer: 'extreme' } }, { efforts: { implementer: 3 } },
+    { efforts: 'high' }, { efforts: ['high'] },
+  ]
+  for (const a of bad) {
+    const { r, calls } = await run(withKey(a))
+    assert.equal(r.outcome, 'blocked', JSON.stringify(a))
+    assert.match(r.reason, /^bad args/, JSON.stringify(a))
+    assert.equal(r.heldClaim, false)
+    assert.deepEqual(r.controllerCommands, [])
+    assert.equal(calls.length, 0)
+  }
+})
+
+test('ANT-19: every valid effort level is accepted', async () => {
+  for (const e of ['low', 'medium', 'high', 'xhigh', 'max']) {
+    const { r, calls } = await run(withKey({ efforts: { lead: e } }))
+    assert.equal(r.outcome, 'delivered', e)
+    assert.equal(calls[0].opts.effort, e)
+  }
+})
+
+test('ANT-19: the return value reports models for all roles, overrides applied', async () => {
+  const roles = ['lead', 'researcher', 'explorer', 'spec-writer', 'reviewer', 'implementer', 'test-writer', 'test-runner']
+  let x = await run(withKey())
+  assert.deepEqual(Object.keys(x.r.models).sort(), [...roles].sort())
+  assert.equal(x.r.models.lead, 'sonnet')
+  assert.equal(x.r.models['test-runner'], 'haiku')
+  assert.equal(x.r.models['spec-writer'], 'opus')
+  x = await run(withKey({ models: { implementer: 'opus', 'spec-writer': 'fable' } }))
+  assert.equal(x.r.models.implementer, 'opus')
+  assert.equal(x.r.models['spec-writer'], 'fable')
+  assert.equal(x.r.models.reviewer, 'opus')
+})
