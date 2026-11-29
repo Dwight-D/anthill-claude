@@ -314,12 +314,17 @@ line the CLI parses (§5.4).
 
 Result: pass | fail | error
 ## Runs                  per recipe: command, exit code, passed / failed / skipped counts
-## Failures              per failure: test name, assertion, relevant output excerpt
+## Acceptance checks     per check: check, command, exit code, last lines; or "none named"
+## Failures              per failure: test name, assertion, relevant output excerpt;
+                         each failing acceptance check too (check wording, expected
+                         outcome vs exit code, output excerpt)
 ## Output                last 80 lines of raw output per run
 ```
 
 `error` means the run could not execute (missing resource, harness crash),
-as distinct from tests that ran and failed.
+as distinct from tests that ran and failed. A failing acceptance
+check (F-TL-D06) makes the Result `fail`; an acceptance check that could not
+execute makes it `error`.
 
 **F-TL-W19 `evidence.md`** — written by the delivering agent (the
 test-runner on the tested path, the implementer on the trivial path), one
@@ -334,8 +339,14 @@ Path: trivial | tested
 ## Build gate (implementer, api.md)
 ## Compile gate (test-writer, tests.md)          tested path only
 ## Test results (test-runner, test-report.md)    tested path only
+## Acceptance checks (implementer | test-runner)
 ## Commits
 ```
+
+`## Acceptance checks` is present on both paths. On the trivial path it is
+the implementer's own record of the checks it ran at delivery; on the tested
+path it is copied verbatim from `test-report.md`. It reads `none named` when
+the item's Acceptance names no check.
 
 ### 2.3 Attachment pointer files
 
@@ -482,7 +493,7 @@ its reviser on `revise` is the lead.
   `product-bug` (the implementation contradicts the spec or acceptance),
   `test-bug` (a test contradicts the spec, `api.md` or acceptance),
   `environment` (the run could not execute: resource down, recipe broken),
-  `unclear`.
+  `unclear`. A failing acceptance check is never `test-bug`.
 - **F-TL-F02** `product-bug` → the implementer runs with the report and the
   lead's instructions, rewrites `api.md`; `test-bug` → the test writer runs
   with the report, rewrites `tests.md`; then the runner runs again,
@@ -534,7 +545,7 @@ its reviser on `revise` is the lead.
 - **F-TL-D02** Delivering means: write `evidence.md` (F-TL-W19) by copying
   the stage files' evidence sections, then run
   `anthill backlog stage <KEY> deliver --by task-loop:<KEY>` and
-  `anthill backlog deliver <KEY> --by task-loop:<KEY> --evidence "<path>: <one line: build exit, tests result>" --evidence-file <dir>/evidence.md`,
+  `anthill backlog deliver <KEY> --by task-loop:<KEY> --evidence "<path>: <one line: build exit, tests result, acceptance checks passed/total>" --evidence-file <dir>/evidence.md`,
   and report the deliver exit code in the structured return.
 - **F-TL-D03** On the tested path the implementer never delivers, and the
   delivering evidence is the runner's: `evidence.md`'s `Test results` section
@@ -547,7 +558,27 @@ its reviser on `revise` is the lead.
   `Result: pass` on the tested path) — the script runs that same role in
   deliver-only mode: it re-reads the stage files, writes `evidence.md` and
   delivers, doing no other work. The trivial-path implementer in this mode
-  re-runs the build gate first and copies the fresh result.
+  re-runs the build gate and the acceptance checks first and copies the fresh
+  results; the test-runner in this mode copies the acceptance checks from the
+  passing `test-report.md`.
+- **F-TL-D06** Acceptance checks. An *acceptance check* is an executable check
+  that a line of the item's `## Acceptance` (`anthill backlog show <KEY>`)
+  names: a literal command, or a named check the delivering agent turns into
+  the command that performs it. A line that names no executable check yields
+  none. A check passes when it shows what its line asks for (exit code 0
+  unless the line names another outcome); a check that cannot execute does not
+  pass. The delivering agent runs every acceptance check and records each
+  (check wording, command, exit code, passed, last lines) in `## Acceptance
+  checks` of `evidence.md` and in `acceptanceChecks` of its return. On the
+  trivial path a check that fails or cannot run makes the implementer return
+  `blocked` with reason `acceptance check failed: <check>: <command> (exit
+  <code>)`; a check that is a test makes it return `blocked` (`acceptance
+  check is a test on the trivial path`). On the tested path the runner's
+  report is `Result: fail` (`error` when a check could not execute) and
+  enters the fix loop like a failing test. The implementer runs no acceptance
+  check with `DELIVER: no`. The script enforces both: `delivered` blocks on
+  any non-passing check, and `runTests` turns a `pass` carrying one into
+  `fail`.
 
 ### 3.10 Structured return schemas
 
@@ -558,6 +589,8 @@ const STR = { type: 'string' }
 const BOOL = { type: 'boolean' }
 const GATE = { type: 'object', required: ['command', 'exitCode'],
   properties: { command: STR, exitCode: { type: 'integer' }, tail: STR } }
+const CHECK = { type: 'object', required: ['check', 'command', 'exitCode', 'passed'],
+  properties: { check: STR, command: STR, exitCode: { type: 'integer' }, passed: BOOL, tail: STR } }
 const DELIVERY = { type: 'object', required: ['ran', 'exitCode'],       // present when DELIVER: yes
   properties: { ran: BOOL, exitCode: { type: 'integer' }, detail: STR } }
 const ESCALATION = { type: 'object', required: ['question', 'context', 'options', 'recommendation'],
@@ -605,7 +638,8 @@ const REVIEW = { type: 'object', required: ['verdict', 'findings', 'summary'],
 const IMPLEMENT = { type: 'object', required: ['status', 'reason', 'summary', 'buildGate', 'commits'],
   properties: { status: { enum: ['done', 'blocked', 'escalate'] }, reason: STR, summary: STR,
     buildGate: GATE, commits: { type: 'array', items: STR }, escalation: ESCALATION,
-    delivery: DELIVERY, followups: { type: 'array', items: STR } } }
+    delivery: DELIVERY, followups: { type: 'array', items: STR },
+    acceptanceChecks: { type: 'array', items: CHECK } } }   // present when delivering
 
 const WRITE_TESTS = { type: 'object', required: ['status', 'reason', 'summary', 'compileGate', 'files', 'commits'],
   properties: { status: { enum: ['done', 'blocked', 'escalate'] }, reason: STR, summary: STR,
@@ -617,7 +651,7 @@ const RUN_TESTS = { type: 'object', required: ['result', 'summary', 'runs'],
     runs: { type: 'array', items: { type: 'object', required: ['recipe', 'command', 'exitCode', 'passed', 'failed'],
       properties: { recipe: STR, command: STR, exitCode: { type: 'integer' },
                     passed: { type: 'integer' }, failed: { type: 'integer' }, skipped: { type: 'integer' } } } },
-    delivery: DELIVERY } }
+    delivery: DELIVERY, acceptanceChecks: { type: 'array', items: CHECK } } }
 
 const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instructions'],
   properties: { cause: { enum: ['product-bug', 'test-bug', 'environment', 'unclear'] },
@@ -644,6 +678,7 @@ const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instruction
     build:   { by: 'implementer', command, exitCode },
     compile: { by: 'test-writer', command, exitCode },
     tests:   { by: 'test-runner', result, runs: [...] },
+    acceptance: { by: 'implementer' | 'test-runner', checks: [...] },  // F-TL-D06
   },
   commits: ['abc1234'],
   workDir: '.anthill/backlog/work/ANT-11',
@@ -746,6 +781,7 @@ async function call(stageName, roleName, facts, schema, phaseTitle) {
 async function run(stageName, roleName, prompt, schema, phaseTitle) {
   const r = await call(stageName, roleName, prompt, schema, phaseTitle)
   if (!r) throw stop('blocked', { reason: `${stageName}: agent died` })
+  if (roleName === 'implementer' && out.path === 'trivial') recordChecks(r, 'implementer')
   if (r.status === 'blocked') throw stop('blocked', { reason: `${stageName}: ${r.reason}` })
   if (r.status === 'escalate') throw stop('escalate', { escalation: r.escalation, reason: `${stageName}: ${r.reason}` })
   if (r.followups) out.followups.push(...r.followups)
@@ -753,7 +789,16 @@ async function run(stageName, roleName, prompt, schema, phaseTitle) {
   return r
 }
 
+// F-TL-D06
+const failedCheck = r => ((r && Array.isArray(r.acceptanceChecks)) ? r.acceptanceChecks : []).find(c => c.passed !== true)
+const checkLine = c => `${c.check}: ${c.command} (exit ${c.exitCode})`
+function recordChecks(r, by) {
+  if (r && Array.isArray(r.acceptanceChecks)) out.evidence.acceptance = { by, checks: r.acceptanceChecks }
+}
+
 function delivered(r, by) {
+  const f = failedCheck(r)
+  if (f) throw stop('blocked', { reason: `acceptance check failed: ${checkLine(f)}` })
   if (!r || !r.delivery || !r.delivery.ran || r.delivery.exitCode !== 0)
     throw stop('blocked', { reason: `deliver by ${by} failed: ${(r && r.delivery && r.delivery.detail) || 'not run'}` })
   out.deliveredBy = by
@@ -774,9 +819,11 @@ async function gate(which, producerRole, ranNow, recordedStage) {
 }
 
 async function runTests(deliver) {
-  const r = await call('run-tests', 'test-runner', runTestsPrompt(deliver), RUN_TESTS, 'Test')
+  let r = await call('run-tests', 'test-runner', runTestsPrompt(deliver), RUN_TESTS, 'Test')
   if (!r) throw stop('blocked', { reason: 'run-tests: agent died' })
+  if (r.result === 'pass' && failedCheck(r)) r = { ...r, result: 'fail' }   // F-TL-D06
   out.evidence.tests = { by: 'test-runner', result: r.result, runs: r.runs }
+  recordChecks(r, 'test-runner')
   return r
 }
 
@@ -916,6 +963,9 @@ Notes on the script:
 - `out.evidence.build` / `.compile` are absent when the slot was filled by an
   earlier launch; the delivering agent reads them from `api.md` /
   `tests.md`, which are the durable source.
+- `out.evidence.acceptance` comes from the delivering role's return (the
+  implementer on the trivial path, the test-runner on the tested path) and is
+  absent when the return carries no `acceptanceChecks`.
 
 ### 3.13 The plan stage contract (lead)
 
@@ -1124,9 +1174,18 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
   (F-TL-W16) last.
 - With `DELIVER: yes` (trivial path only): delivers per F-TL-D02 —
   `evidence.md` with `Path: trivial`, the `## Build gate` and `## Commits`
-  sections copied from `api.md`. Deliver-only mode (F-TL-D05): re-run the
-  build gate, update `api.md`'s `## Build gate`, deliver; no other change.
-- Allowed evidence: the build gate (command, exit code). Nothing else.
+  sections copied from `api.md`, and `## Acceptance checks`. Before writing
+  `api.md` it runs the acceptance checks (F-TL-D06): reads the item's
+  `## Acceptance`, identifies every evidence command or check it names, runs
+  each, reports each in `acceptanceChecks`. A failing check is fixed and
+  re-run; one that still fails or cannot run returns `blocked` with reason
+  `acceptance check failed: …`, no `api.md`, no delivery. A check that is a
+  test returns `blocked`. With `DELIVER: no`, run no acceptance check.
+  Deliver-only mode (F-TL-D05): re-run the build gate and the acceptance
+  checks (no fixing), update `api.md`'s `## Build gate`, deliver; no other
+  change.
+- Allowed evidence: the build gate (command, exit code) and, when delivering,
+  the acceptance checks (command, exit code, last lines). Nothing else.
 - Must not: create, edit or delete test files or fixtures; run any test
   suite, test recipe or test runner; claim tests pass; deliver with
   `DELIVER: no` or on the tested path.
@@ -1146,17 +1205,26 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
   delete a test this run did not write; deliver.
 
 **test-runner** — the run, and delivery on the tested path.
-- Reads `tests.md` `## Recipe` and the recipes in bindings; takes any lease
-  the recipe names, per `.anthill/resources.md`; runs each recipe; releases
-  the lease; writes `test-report.md` (F-TL-W18).
+- Reads `tests.md` `## Recipe`, the recipes in bindings and the item's
+  `## Acceptance`; takes any lease the recipe names, per
+  `.anthill/resources.md`; runs each recipe; releases the lease; runs the
+  acceptance checks (F-TL-D06; a check whose command is a recipe run already
+  recorded is taken from that run); writes `test-report.md` (F-TL-W18).
+  `Result: pass` only when every run and every acceptance check passed; a
+  failing acceptance check makes the Result fail.
 - With `DELIVER: yes` and its own `Result: pass`: delivers per F-TL-D02 —
   `evidence.md` with `Path: tested`, the `## Build gate` section of `api.md`,
   the `## Compile gate` section of `tests.md`, its own `Result` line and
-  `## Runs`, and the commits from both. Deliver-only mode (F-TL-D05): read
-  the passing `test-report.md`, write `evidence.md`, deliver; run nothing.
-- Allowed evidence: the runs' commands, exit codes, counts, output.
+  `## Runs`, its `## Acceptance checks`, and the commits from both.
+  Deliver-only mode (F-TL-D05): read the passing `test-report.md`, copy its
+  `## Acceptance checks` into `evidence.md` and `acceptanceChecks`, deliver;
+  run nothing. A report without that section: no delivery, `delivery: { ran:
+  false, exitCode: 1, detail: "test-report.md has no Acceptance checks
+  section" }`.
+- Allowed evidence: the runs' and acceptance checks' commands, exit codes,
+  counts, output.
 - Must not: edit, create or delete any tracked file (its type's Edit tool is
-  not for this role); retry a failing test to get a pass; diagnose or fix;
+  not for this role); retry a failing test or acceptance check to get a pass; diagnose or fix;
   deliver on `fail` or `error`.
 
 `evidence.md` and `test-report.md` live in the untracked work directory, so
@@ -1658,7 +1726,7 @@ Add:
   written in the plan call (and the fallback lead call), trivial path with
   implementer delivery, tested path with runner delivery only on pass,
   deliver-only calls (F-TL-D05), each gate mode, fix-loop bounds and
-  classification routing, hard stops with and without the claim,
+  classification routing, acceptance checks on both paths (F-TL-D06), hard stops with and without the claim,
   `controllerCommands` per outcome, the agent counts of §1.4 (3 and 5), and
   the return shape. Run by `node --test tests/`
   (`anthill-claude/tests/index.js:1-10`).
