@@ -382,8 +382,32 @@ the item's Acceptance names no check.
   specDepth: 'auto',             // optional override: auto | full | brief
   models:  { 'spec-writer': 'fable' },   // optional: role -> model, per run
   efforts: { implementer: 'high' },      // optional: role -> low | medium | high | xhigh | max
+  placement: { mode: 'branch', name: 'task-loop-ANT-11' },  // optional: where the run commits; default { mode: 'current' }
 }
 ```
+
+- **F-TL-L06** `placement` says where the run commits. The controller
+  prepares it before launch; roles verify it and never switch it. Shapes:
+  `{ mode: 'current' }` (commit on the branch checked out at launch) and
+  `{ mode: 'branch', name }` (commit on branch `name`, which the checkout must
+  already be on). Omitted means `{ mode: 'current' }`. An unknown mode, a
+  `branch` without a non-empty `name`, or `worktree` (not yet supported) ends
+  the run at once with `outcome: blocked`, `reason: "bad args: …"`. Each mode
+  is one self-contained entry in the script's mode table, so a further mode
+  such as `{ mode: 'worktree', name, path }` is added without touching the
+  others.
+- **F-TL-L07** The plan stage resolves the expected branch: for `current`,
+  the output of `git branch --show-current` at launch; for `branch`, `name`,
+  provided the checkout is already on it, else the run ends `blocked` with
+  reason `placement mismatch: expected <name>, found <current>`. The expected
+  branch is returned by the plan call (`branch`) and passed to every
+  implementer, test-writer and test-runner prompt as `EXPECTED BRANCH`.
+  Before committing (test-runner: before running anything) each of those roles
+  runs `git branch --show-current`; a result other than the expected branch
+  returns `blocked` with reason
+  `placement mismatch: expected <x>, found <y>`. Role contracts name no
+  branch and run no checkout or switch. The run's return value reports
+  `placement: { mode, branch }`.
 
 - **F-TL-L05** `models` and `efforts` override the §4.2 table for this run
   only. Each is an object whose keys are role names from §4.2 and whose
@@ -723,7 +747,8 @@ const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instruction
     acceptance: { by: 'implementer' | 'test-runner', checks: [...] },  // F-TL-D06
   },
   commits: ['abc1234'],
-  branch: 'task-loop-ANT-11',      // the implementer's confirmed work branch; '' before implement
+  branch: 'task-loop-ANT-11',      // the confirmed branch the commits land on; '' before plan resolves it
+  placement: { mode: 'branch', branch: 'task-loop-ANT-11' },  // the resolved placement
   workDir: '.anthill/backlog/work/ANT-11',
   reviewFile: '.anthill/backlog/work/ANT-11/spec.md',  // outcome review
   reason: '…',                                          // outcome blocked
@@ -1243,21 +1268,16 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
 
 **implementer** — the change, and delivery on the trivial path.
 - Reads `spec.md` and `context.md` (and, in a fix round, the lead's
-  instructions and the failure excerpts in its prompt). Before any change it
-  records the base branch (`git branch --show-current`), reads "Branch and
-  commit policy" in bindings and follows it verbatim (a named work branch is
-  created and checked out unless already checked out), and confirms the
-  branch with `git branch --show-current`. The contract names no branch. It
-  implements; runs the build gate from bindings until it passes; commits
-  path-scoped with the key in the message; writes `api.md` (F-TL-W16) last.
-  It returns the branch its commits landed on as `branch` (required string in
-  the implementer schema; the script does not validate the name), and the
-  run's return value carries it as `branch`. Return-to-base rule (every role
-  that touches the checkout: implementer, test-writer, test-runner): when the
-  policy names a work branch, the role checks the recorded base branch back
-  out before returning, including on `blocked` or `escalate` after the work
-  branch exists; when the policy commits on the base branch, there is no
-  switch.
+  instructions and the failure excerpts in its prompt). Before the first
+  change it runs `git branch --show-current`, which must equal the
+  `EXPECTED BRANCH` in its prompt (F-TL-L07), else it returns `blocked`
+  `placement mismatch: expected <x>, found <y>`. It never creates, checks out
+  or switches a branch; the contract names no branch. It implements; runs the
+  build gate from bindings until it passes; commits path-scoped with the key
+  in the message per the bindings "Branch and commit policy" (commit
+  conventions); writes `api.md` (F-TL-W16) last. It returns the branch it
+  confirmed as `branch` (required string in the implementer schema; the script
+  does not validate the name).
 - With `DELIVER: yes` (trivial path only): delivers per F-TL-D02 —
   `evidence.md` with `Path: trivial`, the `## Build gate` and `## Commits`
   sections copied from `api.md`, and `## Acceptance checks`. Before writing
@@ -1281,10 +1301,11 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
   `verify` and `## Acceptance`, the test recipes in bindings, and existing
   tests for conventions. Writes test cases derived from the spec and
   acceptance, not from the implementation; runs the compile gate for tests
-  from bindings; commits path-scoped; writes `tests.md` (F-TL-W17). It reads "Branch and
-  commit policy" in bindings and follows it verbatim, records the base branch,
-  confirms the branch with `git branch --show-current` before committing, and
-  follows the return-to-base rule.
+  from bindings; commits path-scoped; writes `tests.md` (F-TL-W17). Before committing it
+  runs `git branch --show-current`, which must equal the `EXPECTED BRANCH` in
+  its prompt, else it returns `blocked` `placement mismatch`; it never
+  creates, checks out or switches a branch. Commits follow the bindings
+  "Branch and commit policy".
 - In a fix round: edits only test files listed in this run's `tests.md`
   (F-TL-F06).
 - Allowed evidence: the tests compile.
@@ -1295,10 +1316,10 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
 
 **test-runner** — the run, and delivery on the tested path.
 - Reads `tests.md` `## Recipe`, the recipes in bindings and the item's
-  `## Acceptance`; follows the bindings "Branch and commit policy"
-  verbatim, records the base branch, confirms the branch with
-  `git branch --show-current` before running, and follows the return-to-base
-  rule; takes any lease the recipe names, per
+  `## Acceptance`; before running anything runs `git branch --show-current`,
+  which must equal the `EXPECTED BRANCH` in its prompt, else it returns
+  `blocked` `placement mismatch`, and never creates, checks out or switches a
+  branch; takes any lease the recipe names, per
   `.anthill/resources.md`; runs each recipe; releases the lease; runs the
   acceptance checks (F-TL-D06; a check whose command is a recipe run already
   recorded is taken from that run); writes `test-report.md` (F-TL-W18).
@@ -1775,8 +1796,8 @@ release it when done; on one resource, stages run serially. A lease that
 cannot be taken within <N min> → the stage returns blocked (environment).
 
 ## Branch and commit policy
-<e.g. work branch task-loop/<KEY>, path-scoped commits tagged with the key,
-no push | commit to main>
+<commit conventions only, e.g. path-scoped commits tagged with the key, no
+push. The branch is the launch `placement` argument, not a bindings entry.>
 
 ## Evidence by role
 - Build gate — implementer. API summary — implementer.
