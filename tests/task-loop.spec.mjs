@@ -24,8 +24,6 @@ const plan = (o = {}) => ({
 const ok = (extra = {}) => ({ status: 'done', reason: '', summary: 's', ...extra })
 const gate = (exitCode = 0) => ({ command: 'build', exitCode, tail: '' })
 const ESC = { question: 'q', context: 'c', options: [{ option: 'a', tradeoff: 't' }], recommendation: 'a' }
-const DELIVERED = { delivery: { ran: true, exitCode: 0 } }
-const NOT_DELIVERING = { delivery: { ran: false, exitCode: 0 } }
 const PASS = { result: 'pass', summary: 'all green', runs: [{ recipe: 'unit', command: 'RUN-CMD-XYZ', exitCode: 0, passed: 3, failed: 0 }] }
 const FAIL = { result: 'fail', summary: 'FAILED-TEST-NAME boom', runs: [{ recipe: 'unit', command: 'RUN-CMD-XYZ', exitCode: 1, passed: 2, failed: 1 }] }
 const REVIEW_PASS = { verdict: 'pass', findings: [], summary: '' }
@@ -37,10 +35,9 @@ const defaults = {
   spec: () => ok(),
   'review-research': () => REVIEW_PASS,
   'review-spec': () => REVIEW_PASS,
-  implement: c => ({ ...ok({ buildGate: gate(), commits: ['impl1'] }), ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : NOT_DELIVERING) }),
-  deliver: () => ({ ...ok({ buildGate: gate(), commits: [] }), ...DELIVERED }),
+  implement: () => ok({ buildGate: gate(), commits: ['impl1'] }),
   'write-tests': () => ok({ compileGate: gate(), files: ['t.spec'], commits: ['tests1'] }),
-  'run-tests': c => ({ ...PASS, ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : NOT_DELIVERING) }),
+  'run-tests': () => PASS,
   classify: () => ({ cause: 'product-bug', rationale: 'why', instructions: 'fix it' }),
 }
 
@@ -126,7 +123,7 @@ test('explicit args override preset defaults: until, gates, specDepth', async ()
   assert.equal(x.r.stage, 'implement')
   assert.match(x.r.reviewFile, /api\.md$/)
   assert.deepEqual(x.r.controllerCommands, stageCmd('implement'))
-  assert.ok(x.calls.find(c => c.stage === 'implement').prompt.includes('DELIVER: no'))
+  assert.ok(x.calls.find(c => c.stage === 'implement').prompt.includes('EVIDENCE: no'))
   x = await run(withKey({ gates: { spec: 'escalate' } }), { plan: () => plan({ wroteBriefSpec: false }) })
   assert.equal(x.r.stage, 'spec-review')
   x = await run(withKey({ preset: 'spec', specDepth: 'brief', gates: { spec: 'none' }, until: 'end' }), { plan: () => plan({ wroteBriefSpec: false }) })
@@ -172,11 +169,12 @@ test('filled slots skip their stages', async () => {
   assert.deepEqual(stages, ['plan', 'implement'])
 })
 
-test('api slot filled on the trivial path: no implement; a deliver-only implementer call delivers (F-TL-D05)', async () => {
+test('api slot filled on the trivial path: no implement; an implementer RESUME call re-checks and the controller delivers (F-TL-D05)', async () => {
   const { r, calls, stages } = await run(withKey(), { plan: () => plan({ slots: { context: true, spec: true, api: true } }) })
-  assert.deepEqual(stages, ['plan', 'deliver'])
+  assert.deepEqual(stages, ['plan', 'implement'])
   assert.equal(calls[1].opts.agentType, 'anthill-claude:loop-coder')
-  assert.ok(calls[1].prompt.includes('MODE: deliver-only'))
+  assert.ok(calls[1].prompt.includes('RESUME'))
+  assert.ok(!calls[1].prompt.includes('deliver-only'))
   assert.equal(r.outcome, 'delivered')
   assert.equal(r.deliveredBy, 'implementer')
   assert.equal(r.agents, 2)
@@ -187,12 +185,13 @@ test('tested path: filled tests slot skips write-tests', async () => {
   assert.deepEqual(stages, ['plan', 'run-tests'])
 })
 
-test('tested path: test-report already pass -> the runner runs deliver-only and delivers (F-TL-D05)', async () => {
+test('tested path: test-report already pass -> the runner runs from-report and the controller delivers (F-TL-D05)', async () => {
   const { r, calls, stages } = await run(withKey(), {
     plan: () => plan({ testModes: ['unit'], testReportResult: 'pass', slots: { context: true, spec: true, api: true, tests: true, testReport: true } }),
   })
   assert.deepEqual(stages, ['plan', 'run-tests'])
-  assert.ok(calls[1].prompt.includes('MODE: deliver-only'))
+  assert.ok(calls[1].prompt.includes('MODE: from-report'))
+  assert.ok(!calls[1].prompt.includes('deliver-only'))
   assert.equal(r.outcome, 'delivered')
   assert.equal(r.deliveredBy, 'test-runner')
 })
@@ -204,7 +203,7 @@ test('trivial modes (none, build, manual) deliver by the implementer with the bu
     const { r, calls, stages } = await run(withKey(), { plan: () => plan({ testModes: [m] }) })
     assert.equal(r.path, 'trivial', m)
     assert.deepEqual(stages, ['plan', 'explore', 'implement'], m)
-    assert.ok(calls[2].prompt.includes('DELIVER: yes'), m)
+    assert.ok(calls[2].prompt.includes('EVIDENCE: yes'), m)
     assert.equal(r.deliveredBy, 'implementer')
     assert.equal(r.evidence.build.by, 'implementer')
     assert.equal(r.evidence.build.exitCode, 0)
@@ -212,13 +211,12 @@ test('trivial modes (none, build, manual) deliver by the implementer with the bu
   }
 })
 
-test('each tested mode takes the tested path; the implementer does not deliver; the runner delivers', async () => {
+test('each tested mode takes the tested path; the implementer supplies no evidence; a runner pass is delivered by the controller', async () => {
   for (const m of ['unit', 'http', 'unity-play', 'ui-flow']) {
     const { r, calls, stages } = await run(withKey(), { plan: () => plan({ testModes: [m] }) })
     assert.equal(r.path, 'tested', m)
     assert.deepEqual(stages, ['plan', 'explore', 'implement', 'write-tests', 'run-tests'], m)
-    assert.ok(calls[2].prompt.includes('DELIVER: no'), m)
-    assert.ok(calls[4].prompt.includes('DELIVER: yes'), m)
+    assert.ok(calls[2].prompt.includes('EVIDENCE: no'), m)
     assert.ok(calls[4].prompt.includes('MODE: on-pass'), m)
     assert.equal(r.deliveredBy, 'test-runner')
     assert.equal(r.agents, 5)
@@ -321,7 +319,7 @@ test('a recorded <stage>-review means the controller reviewed it: the gate count
 
 // ---------------------------------------------------------------- fix loop (§3.7)
 
-const failThenPass = { 'run-tests': c => (c.n === 1 ? { ...FAIL, ...NOT_DELIVERING } : { ...PASS, ...DELIVERED }) }
+const failThenPass = { 'run-tests': c => (c.n === 1 ? { ...FAIL } : { ...PASS }) }
 const tested = () => plan({ testModes: ['unit'] })
 
 test('product-bug: the implementer fixes (no delivery, no test commands), the runner re-runs and delivers', async () => {
@@ -329,7 +327,7 @@ test('product-bug: the implementer fixes (no delivery, no test commands), the ru
   assert.deepEqual(stages, ['plan', 'explore', 'implement', 'write-tests', 'run-tests', 'classify', 'implement', 'run-tests'])
   const fix = calls[6]
   assert.ok(fix.prompt.includes('FIX ROUND 1'))
-  assert.ok(fix.prompt.includes('DELIVER: no'))
+  assert.ok(fix.prompt.includes('EVIDENCE: no'))
   assert.ok(!fix.prompt.includes('RUN-CMD-XYZ'), 'F-TL-F05')
   assert.equal(fix.opts.agentType, 'anthill-claude:loop-coder')
   assert.equal(r.fixRounds, 1)
@@ -382,7 +380,7 @@ test('at most 2 fix rounds: the third failing report escalates', async () => {
 })
 
 test('a fix that passes in round 2 delivers with fixRounds 2', async () => {
-  const { r } = await run(withKey(), { plan: tested, 'run-tests': c => (c.n < 3 ? FAIL : { ...PASS, ...DELIVERED }) })
+  const { r } = await run(withKey(), { plan: tested, 'run-tests': c => (c.n < 3 ? FAIL : { ...PASS }) })
   assert.equal(r.fixRounds, 2)
   assert.equal(r.outcome, 'delivered')
 })
@@ -390,7 +388,7 @@ test('a fix that passes in round 2 delivers with fixRounds 2', async () => {
 test('a stored fail report enters classification directly, without a runner call first', async () => {
   const { stages } = await run(withKey(), {
     plan: () => plan({ testModes: ['unit'], testReportResult: 'fail', slots: { context: true, spec: true, api: true, tests: true, testReport: true } }),
-    'run-tests': () => ({ ...PASS, ...DELIVERED }),
+    'run-tests': () => ({ ...PASS }),
   })
   assert.deepEqual(stages, ['plan', 'classify', 'implement', 'run-tests'])
 })
@@ -488,29 +486,17 @@ test('run-tests agent died is a hard stop', async () => {
   assert.equal(r.reason, 'run-tests: agent died')
 })
 
-test('delivery that did not run or failed is blocked with the delivering role named', async () => {
-  let x = await run(withKey(), { implement: ok({ buildGate: gate(), commits: [] }) })
-  assert.equal(x.r.outcome, 'blocked')
-  assert.equal(x.r.reason, 'deliver by implementer failed: not run')
-  assert.equal(x.r.controllerCommands[0][2], 'block')
-  x = await run(withKey(), { implement: ok({ buildGate: gate(), commits: [], delivery: { ran: true, exitCode: 2, detail: 'DETAIL' } }) })
-  assert.equal(x.r.reason, 'deliver by implementer failed: DETAIL')
-  x = await run(withKey(), { plan: tested, 'run-tests': PASS })
-  assert.equal(x.r.outcome, 'blocked')
-  assert.equal(x.r.reason, 'deliver by test-runner failed: not run')
-})
-
 // ---------------------------------------------------------------- return shape (§3.11)
 
 const SHAPE = ['outcome', 'key', 'preset', 'stage', 'path', 'testModes', 'stagesRun', 'agents', 'fixRounds', 'deliveredBy',
   'evidence', 'commits', 'followups', 'controllerCommands', 'heldClaim', 'takenOverFrom', 'workDir']
 
-test('delivered: full shape, stage deliver, no controller commands, commits and followups accumulated', async () => {
+test('delivered: full shape, stage deliver, deliver controller commands, commits and followups accumulated', async () => {
   const { r } = await run(withKey(), {
     plan: tested,
     implement: ok({ buildGate: gate(), commits: ['i1'], followups: ['F1'] }),
     'write-tests': ok({ compileGate: gate(), files: ['a'], commits: ['t1'] }),
-    'run-tests': { ...PASS, ...DELIVERED },
+    'run-tests': { ...PASS },
   })
   for (const k of SHAPE) assert.ok(k in r, k)
   assert.equal(r.outcome, 'delivered')
@@ -519,7 +505,7 @@ test('delivered: full shape, stage deliver, no controller commands, commits and 
   assert.equal(r.preset, 'build')
   assert.deepEqual(r.testModes, ['unit'])
   assert.deepEqual(r.stagesRun, ['plan', 'explore', 'implement', 'write-tests', 'run-tests'])
-  assert.ok(!r.controllerCommands || r.controllerCommands.length === 0)
+  assertDeliverCommands(r.controllerCommands, 'shape')
   assert.equal(r.heldClaim, true)
   assert.deepEqual([...r.commits].sort(), ['i1', 't1'])
   assert.deepEqual(r.followups, ['F1'])
@@ -622,10 +608,10 @@ test('F-TL-D06 contract text, tested: the run-tests prompt names Acceptance and 
   assert.ok(p.includes('A failing acceptance check makes the Result fail.'))
 })
 
-test('F-TL-D06 implementer on the tested path runs no acceptance check with DELIVER: no', async () => {
+test('F-TL-D06 implementer on the tested path runs no acceptance check with EVIDENCE: no', async () => {
   const p = (await run(withKey(), { plan: tested })).calls.find(c => c.stage === 'implement').prompt
-  assert.ok(p.includes('DELIVER: no'))
-  assert.ok(p.includes('With DELIVER: no, run no acceptance check.'))
+  assert.ok(p.includes('EVIDENCE: no'))
+  assert.ok(p.includes('With EVIDENCE: no, run no acceptance check.'))
   assert.match(p, NO_TEST_RULE)
 })
 
@@ -637,7 +623,7 @@ test('F-TL-D06 classify prompt: a failing acceptance check is never a test-bug',
 })
 
 test('F-TL-D06 trivial pass: evidence.acceptance carries the implementer checks; 3 agents', async () => {
-  const impl = { ...ok({ buildGate: gate(), commits: ['i'] }), ...DELIVERED, acceptanceChecks: [CHECK_OK] }
+  const impl = { ...ok({ buildGate: gate(), commits: ['i'] }), acceptanceChecks: [CHECK_OK] }
   const { r } = await run(withKey(), { implement: impl })
   assert.equal(r.outcome, 'delivered')
   assert.deepEqual(r.evidence.acceptance, { by: 'implementer', checks: [CHECK_OK] })
@@ -663,15 +649,15 @@ test('F-TL-D06 trivial blocked: the failing check is the reason and is recorded'
   assert.equal(r.deliveredBy, null)
 })
 
-test('F-TL-D06 trivial guard: done + delivery with a failing check is blocked', async () => {
-  const impl = { ...ok({ buildGate: gate(), commits: ['i'] }), ...DELIVERED, acceptanceChecks: [CHECK_BAD] }
+test('F-TL-D06 trivial guard: done with a failing check is blocked', async () => {
+  const impl = { ...ok({ buildGate: gate(), commits: ['i'] }), acceptanceChecks: [CHECK_BAD] }
   const { r } = await run(withKey(), { implement: impl })
   assert.equal(r.outcome, 'blocked')
   assert.match(r.reason, /^acceptance check failed: parse ok: CHECK-CMD \(exit 1\)/)
   assert.equal(r.deliveredBy, null)
   const d = await run(withKey(), {
     plan: () => plan({ slots: { context: true, spec: true, api: true } }),
-    deliver: { ...ok({ buildGate: gate(), commits: [] }), ...DELIVERED, acceptanceChecks: [CHECK_BAD] },
+    implement: { ...ok({ buildGate: gate(), commits: [] }), acceptanceChecks: [CHECK_BAD] },
   })
   assert.equal(d.r.outcome, 'blocked')
   assert.match(d.r.reason, /acceptance check failed: parse ok: CHECK-CMD \(exit 1\)/)
@@ -681,7 +667,7 @@ test('F-TL-D06 trivial guard: done + delivery with a failing check is blocked', 
 test('F-TL-D06 tested: a failing check fails the report and enters the fix loop', async () => {
   const { r, stages } = await run(withKey(), {
     plan: tested,
-    'run-tests': c => (c.n === 1 ? { ...FAIL, acceptanceChecks: [CHECK_BAD] } : { ...PASS, ...DELIVERED, acceptanceChecks: [CHECK_OK] }),
+    'run-tests': c => (c.n === 1 ? { ...FAIL, acceptanceChecks: [CHECK_BAD] } : { ...PASS, acceptanceChecks: [CHECK_OK] }),
   })
   assert.deepEqual(stages.slice(-4), ['run-tests', 'classify', 'implement', 'run-tests'])
   assert.equal(r.fixRounds, 1)
@@ -693,64 +679,111 @@ test('F-TL-D06 tested: a failing check fails the report and enters the fix loop'
 test('F-TL-D06 tested guard: pass with a failing check is treated as fail; endless failure escalates after 2 rounds', async () => {
   const { r, stages } = await run(withKey(), {
     plan: tested,
-    'run-tests': c => (c.n === 1 ? { ...PASS, ...DELIVERED, acceptanceChecks: [CHECK_BAD] } : { ...PASS, ...DELIVERED, acceptanceChecks: [CHECK_OK] }),
+    'run-tests': c => (c.n === 1 ? { ...PASS, acceptanceChecks: [CHECK_BAD] } : { ...PASS, acceptanceChecks: [CHECK_OK] }),
   })
   assert.equal(stages[stages.indexOf('run-tests') + 1], 'classify')
   assert.equal(r.fixRounds, 1)
   assert.equal(r.outcome, 'delivered')
-  const bad = await run(withKey(), { plan: tested, 'run-tests': { ...PASS, ...DELIVERED, acceptanceChecks: [CHECK_BAD] } })
+  const bad = await run(withKey(), { plan: tested, 'run-tests': { ...PASS, acceptanceChecks: [CHECK_BAD] } })
   assert.equal(bad.r.outcome, 'escalate')
   assert.equal(bad.r.fixRounds, 2)
 })
 
-test('F-TL-D06 tested deliver-only guard: copied checks that did not pass block the run', async () => {
+test('F-TL-D06 tested from-report guard: copied checks that did not pass block the run', async () => {
   const { r } = await run(withKey(), {
     plan: testedDeliverOnly,
-    'run-tests': { ...PASS, ...DELIVERED, acceptanceChecks: [CHECK_BAD] },
+    'run-tests': { ...PASS, acceptanceChecks: [CHECK_BAD] },
   })
   assert.equal(r.outcome, 'blocked')
   assert.match(r.reason, /^acceptance check failed:/)
 })
 
-// ---------------------------------------------------------------- delivery required (ANT-20)
+// ---------------------------------------------------------------- ANT-37: delivery is a controller command
 
-test('ANT-20: IMPLEMENT and RUN_TESTS schemas require delivery; DELIVERY requires ran and exitCode', async () => {
-  const { calls } = await run(withKey(), { plan: tested })
-  const impl = calls.find(c => c.stage === 'implement').opts.schema
-  const runTests = calls.find(c => c.stage === 'run-tests').opts.schema
-  assert.ok(impl.required.includes('delivery'))
-  assert.ok(runTests.required.includes('delivery'))
-  for (const s of [impl, runTests]) {
-    assert.ok(s.properties.delivery.required.includes('ran'))
-    assert.ok(s.properties.delivery.required.includes('exitCode'))
-    assert.equal(s.properties.delivery.properties.ran.type, 'boolean')
-    assert.equal(s.properties.delivery.properties.exitCode.type, 'integer')
+const isDeliverCmd = c => c[2] === 'deliver' || (c[2] === 'stage' && c[4] === 'deliver')
+const EVIDENCE_FILE = `.anthill/backlog/work/${KEY}/evidence.md`
+
+function assertDeliverCommands(cmds, label) {
+  assert.equal(cmds.length, 2, label)
+  assert.deepEqual(cmds[0].slice(0, 5), ['anthill', 'backlog', 'stage', KEY, 'deliver'], label)
+  assert.ok(cmds[0].includes('--by') && cmds[0].includes(`task-loop:${KEY}`), label)
+  assert.deepEqual(cmds[1].slice(0, 4), ['anthill', 'backlog', 'deliver', KEY], label)
+  assert.ok(cmds[1].includes('--evidence'), label)
+  const i = cmds[1].indexOf('--evidence-file')
+  assert.ok(i > 0, label)
+  assert.equal(String(cmds[1][i + 1]).split('\\').join('/'), EVIDENCE_FILE, label)
+}
+
+test('ANT-37 trivial path: delivered carries stage + deliver controller commands', async () => {
+  const { r } = await run(withKey(), { implement: { ...ok({ buildGate: gate(), commits: ['i'] }), acceptanceChecks: [CHECK_OK] } })
+  assert.equal(r.outcome, 'delivered')
+  assert.equal(r.stage, 'deliver')
+  assert.equal(r.deliveredBy, 'implementer')
+  assertDeliverCommands(r.controllerCommands, 'trivial')
+})
+
+test('ANT-37 tested path: a passing run delivers through controller commands', async () => {
+  const { r } = await run(withKey(), { plan: tested, 'run-tests': { ...PASS, acceptanceChecks: [CHECK_OK] } })
+  assert.equal(r.outcome, 'delivered')
+  assert.equal(r.deliveredBy, 'test-runner')
+  assertDeliverCommands(r.controllerCommands, 'tested')
+})
+
+test('ANT-37 resume and from-report paths also deliver through controller commands', async () => {
+  let x = await run(withKey(), { plan: () => plan({ slots: { context: true, spec: true, api: true } }) })
+  assert.equal(x.r.outcome, 'delivered')
+  assertDeliverCommands(x.r.controllerCommands, 'resume')
+  x = await run(withKey(), { plan: testedDeliverOnly })
+  assert.equal(x.r.outcome, 'delivered')
+  assertDeliverCommands(x.r.controllerCommands, 'from-report')
+})
+
+test('ANT-37 a failed acceptance check is blocked naming the check, with no deliver command', async () => {
+  const { r } = await run(withKey(), { implement: { ...ok({ buildGate: gate(), commits: ['i'] }), acceptanceChecks: [CHECK_OK, CHECK_BAD] } })
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /acceptance check failed: parse ok/)
+  assert.ok(r.controllerCommands.some(c => c[2] === 'block'))
+  assert.ok(!r.controllerCommands.some(isDeliverCmd))
+  assert.equal(r.deliveredBy, null)
+})
+
+test('ANT-37 trivial path: a build gate that did not exit 0 is blocked with no deliver command', async () => {
+  const { r } = await run(withKey(), { implement: ok({ buildGate: gate(1), commits: ['i'] }) })
+  assert.equal(r.outcome, 'blocked')
+  assert.ok(!r.controllerCommands.some(isDeliverCmd))
+  assert.equal(r.deliveredBy, null)
+})
+
+test('ANT-37 tested path: a failed check in a pass-from-report run is blocked with no deliver command', async () => {
+  const { r } = await run(withKey(), { plan: testedDeliverOnly, 'run-tests': { ...PASS, acceptanceChecks: [CHECK_BAD] } })
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /^acceptance check failed:/)
+  assert.ok(!r.controllerCommands.some(isDeliverCmd))
+})
+
+test('ANT-37 no prompt or schema carries a deliver instruction (DELIVER, deliver-only, delivery)', async () => {
+  const cases = [
+    await run(withKey(), { plan: tested, ...failThenPass }),
+    await run(withKey()),
+    await run(withKey(), { plan: () => plan({ slots: { context: true, spec: true, api: true } }) }),
+    await run(withKey(), { plan: testedDeliverOnly }),
+  ]
+  for (const { calls } of cases) {
+    for (const c of calls) {
+      assert.ok(!/DELIVER:|deliver-only/.test(c.prompt), c.stage)
+      assert.ok(!/ran:\s*false/.test(c.prompt), c.stage)
+      const props = (c.opts.schema && c.opts.schema.properties) || {}
+      assert.equal(props.delivery, undefined, c.stage)
+      assert.ok(!((c.opts.schema && c.opts.schema.required) || []).includes('delivery'), c.stage)
+    }
   }
 })
 
-test('ANT-20: a delivering call returning {ran:true, exitCode:0} ends delivered (trivial and tested)', async () => {
-  let x = await run(withKey())
-  assert.equal(x.r.outcome, 'delivered')
-  x = await run(withKey(), { plan: tested })
-  assert.equal(x.r.outcome, 'delivered')
-  assert.equal(x.r.deliveredBy, 'test-runner')
-})
-
-test('ANT-20: ran:false on a delivering call ends blocked with the existing reason', async () => {
-  let x = await run(withKey(), { implement: ok({ buildGate: gate(), commits: [], ...NOT_DELIVERING }) })
-  assert.equal(x.r.outcome, 'blocked')
-  assert.equal(x.r.reason, 'deliver by implementer failed: not run')
-  x = await run(withKey(), { plan: tested, 'run-tests': { ...PASS, ...NOT_DELIVERING } })
-  assert.equal(x.r.outcome, 'blocked')
-  assert.equal(x.r.reason, 'deliver by test-runner failed: not run')
-})
-
-test('ANT-20: non-delivering calls carry DELIVER: no and the contracts state delivery is always returned', async () => {
-  const { calls } = await run(withKey(), { plan: tested })
-  const impl = calls.find(c => c.stage === 'implement')
-  assert.ok(impl.prompt.includes('DELIVER: no'))
-  for (const c of [impl, calls.find(c => c.stage === 'run-tests')]) {
-    assert.match(c.prompt, /ran:\s*false/, c.stage)
+test('ANT-37 role contract files instruct no deliver command', () => {
+  const dir = new URL('../agents/', import.meta.url)
+  for (const f of readdirSync(dir)) {
+    const text = readFileSync(new URL(f, dir), 'utf8')
+    assert.ok(!/anthill backlog deliver|backlog stage <KEY> deliver/.test(text), f)
   }
 })
 
@@ -876,13 +909,13 @@ test('ANT-22: IMPLEMENT schema requires a string branch', async () => {
 })
 
 test('ANT-22: the run return value carries the implementer branch (trivial and tested)', async () => {
-  let x = await run(withKey(), { implement: c => ({ ...ok({ buildGate: gate(), commits: ['i'], branch: 'task-loop-ANT-11' }), ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : NOT_DELIVERING) }) })
+  let x = await run(withKey(), { implement: c => ({ ...ok({ buildGate: gate(), commits: ['i'], branch: 'task-loop-ANT-11' }) }) })
   assert.equal(x.r.outcome, 'delivered')
   assert.equal(x.r.branch, 'task-loop-ANT-11')
   x = await run(withKey(), {
     plan: tested,
-    implement: ok({ buildGate: gate(), commits: ['i'], branch: 'task-loop-ANT-11', ...NOT_DELIVERING }),
-    'run-tests': { ...PASS, ...DELIVERED },
+    implement: ok({ buildGate: gate(), commits: ['i'], branch: 'task-loop-ANT-11' }),
+    'run-tests': { ...PASS },
   })
   assert.equal(x.r.outcome, 'delivered')
   assert.equal(x.r.branch, 'task-loop-ANT-11')
@@ -897,17 +930,17 @@ test('ANT-22: a product-bug fix round updates branch from the new implementer re
   const { r } = await run(withKey(), {
     plan: tested,
     implement: [
-      ok({ buildGate: gate(), commits: ['i1'], branch: 'task-loop-ANT-11', ...NOT_DELIVERING }),
-      ok({ buildGate: gate(), commits: ['i2'], branch: 'task-loop-ANT-11-fix', ...NOT_DELIVERING }),
+      ok({ buildGate: gate(), commits: ['i1'], branch: 'task-loop-ANT-11' }),
+      ok({ buildGate: gate(), commits: ['i2'], branch: 'task-loop-ANT-11-fix' }),
     ],
-    'run-tests': [{ ...FAIL, ...NOT_DELIVERING }, { ...PASS, ...DELIVERED }],
+    'run-tests': [{ ...FAIL }, { ...PASS }],
   })
   assert.equal(r.fixRounds, 1)
   assert.equal(r.branch, 'task-loop-ANT-11-fix')
 })
 
 test('ANT-22: the script does not validate the branch name', async () => {
-  const { r } = await run(withKey(), { implement: c => ({ ...ok({ buildGate: gate(), commits: ['i'], branch: 'whatever' }), ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : NOT_DELIVERING) }) })
+  const { r } = await run(withKey(), { implement: c => ({ ...ok({ buildGate: gate(), commits: ['i'], branch: 'whatever' }) }) })
   assert.equal(r.outcome, 'delivered')
   assert.equal(r.branch, 'whatever')
 })
@@ -943,9 +976,9 @@ test('ANT-27: implementer returns the branch it confirmed', async () => {
 
 // ---------------------------------------------------------------- ANT-28: instructions.md, misrouted, CLASSIFY routing, runner error
 
-const MIS = reason => ({ status: 'misrouted', reason, summary: '', buildGate: { command: '', exitCode: 0 }, commits: [], delivery: { ran: false, exitCode: 0 }, branch: 'task-loop-ANT-11' })
+const MIS = reason => ({ status: 'misrouted', reason, summary: '', buildGate: { command: '', exitCode: 0 }, commits: [], branch: 'task-loop-ANT-11' })
 const blockCmd = reason => [['anthill', 'backlog', 'block', KEY, reason]]
-const IMPL_OK = ok({ buildGate: gate(), commits: ['i1'], branch: 'task-loop-ANT-11', ...NOT_DELIVERING })
+const IMPL_OK = ok({ buildGate: gate(), commits: ['i1'], branch: 'task-loop-ANT-11' })
 
 test('ANT-28: startAt is not an arg: it is ignored, absent from the plan prompt, and the run is the normal one', async () => {
   const plain = await run(withKey())
@@ -1005,7 +1038,7 @@ test('ANT-28: misrouted in a fix round counts as a fix round and goes to the tes
     plan: tested,
     implement: [IMPL_OK, MIS('MISROUTE-REASON fixture must change')],
     classify: { cause: 'product-bug', rationale: 'why', instructions: 'LEAD-INSTRUCTIONS edit the fixture' },
-    'run-tests': [{ ...FAIL, ...NOT_DELIVERING }, { ...PASS, ...DELIVERED }],
+    'run-tests': [{ ...FAIL }, { ...PASS }],
   })
   assert.deepEqual(stages, ['plan', 'explore', 'implement', 'write-tests', 'run-tests', 'classify', 'implement', 'write-tests', 'run-tests'])
   const tw = calls.filter(c => c.stage === 'write-tests')[1]
@@ -1019,7 +1052,7 @@ test('ANT-28: after a misrouted reroute the fix-round cap is reached: the next f
   const { r, stages } = await run(withKey(), {
     plan: tested,
     implement: [IMPL_OK, MIS('R')],
-    'run-tests': { ...FAIL, ...NOT_DELIVERING },
+    'run-tests': { ...FAIL },
   })
   assert.equal(r.outcome, 'escalate')
   assert.equal(r.stage, 'escalated')
@@ -1059,7 +1092,7 @@ test('ANT-36: RUN_TESTS schema requires acceptanceChecks', async () => {
 test('ANT-36: an empty acceptanceChecks on the last runner return drops an earlier failing check', async () => {
   const { r } = await run(withKey(), {
     plan: tested,
-    'run-tests': c => (c.n === 1 ? { ...FAIL, acceptanceChecks: [CHECK_BAD] } : { ...PASS, ...DELIVERED, acceptanceChecks: [] }),
+    'run-tests': c => (c.n === 1 ? { ...FAIL, acceptanceChecks: [CHECK_BAD] } : { ...PASS, acceptanceChecks: [] }),
   })
   assert.equal(r.outcome, 'delivered')
   assert.equal(r.fixRounds, 1)
@@ -1069,7 +1102,7 @@ test('ANT-36: an empty acceptanceChecks on the last runner return drops an earli
 test('ANT-36: a missing acceptanceChecks array on the last runner return yields empty checks, not stale ones', async () => {
   const { r } = await run(withKey(), {
     plan: tested,
-    'run-tests': c => (c.n === 1 ? { ...FAIL, acceptanceChecks: [CHECK_BAD] } : { ...PASS, ...DELIVERED }),
+    'run-tests': c => (c.n === 1 ? { ...FAIL, acceptanceChecks: [CHECK_BAD] } : { ...PASS }),
   })
   assert.equal(r.outcome, 'delivered')
   assert.deepEqual(r.evidence.acceptance.checks, [])
@@ -1079,7 +1112,7 @@ test('ANT-36: evidence holds only the last runner return checks and tests across
   const other = { ...CHECK_OK, check: 'second check', command: 'OTHER-CMD' }
   const { r } = await run(withKey(), {
     plan: tested,
-    'run-tests': c => (c.n === 1 ? { ...FAIL, acceptanceChecks: [CHECK_BAD, CHECK_OK] } : { ...PASS, ...DELIVERED, acceptanceChecks: [other] }),
+    'run-tests': c => (c.n === 1 ? { ...FAIL, acceptanceChecks: [CHECK_BAD, CHECK_OK] } : { ...PASS, acceptanceChecks: [other] }),
   })
   assert.equal(r.outcome, 'delivered')
   assert.deepEqual(r.evidence.acceptance, { by: 'test-runner', checks: [other] })
@@ -1143,7 +1176,7 @@ test('ANT-35: the trivial-path implementer prompt carries the expected branch', 
 test('ANT-35: plan and classify prompts carry no EXPECTED BRANCH', async () => {
   const { calls } = await run(withKey(), {
     plan: () => plan({ testModes: ['unit'], branch: 'exp-branch-3' }),
-    'run-tests': [{ ...FAIL, ...NOT_DELIVERING }, { ...PASS, ...DELIVERED }],
+    'run-tests': [{ ...FAIL }, { ...PASS }],
   })
   assert.ok(calls.some(c => c.stage === 'classify'))
   for (const c of calls.filter(c => ['classify', 'plan'].includes(c.stage))) {
@@ -1192,7 +1225,7 @@ test('ANT-35: a role returning blocked placement mismatch ends the run blocked w
   const reason = 'placement mismatch: expected a, found b'
   const { r } = await run(withKey(), {
     plan: () => plan({ branch: 'a' }),
-    implement: { ...ok({ buildGate: gate(), commits: [], branch: 'b', ...NOT_DELIVERING }), status: 'blocked', reason },
+    implement: { ...ok({ buildGate: gate(), commits: [], branch: 'b' }), status: 'blocked', reason },
   })
   assert.equal(r.outcome, 'blocked')
   assert.match(r.reason, /placement mismatch: expected a, found b/)
@@ -1204,7 +1237,7 @@ test('ANT-35: return value reports placement mode and branch', async () => {
   assert.equal(x.r.placement.branch, 'cur-branch')
   x = await run(withKey({ placement: { mode: 'branch', name: 'task-loop-ANT-11' } }), {
     plan: () => plan({ branch: 'task-loop-ANT-11' }),
-    implement: c => ({ ...ok({ buildGate: gate(), commits: ['i'], branch: 'task-loop-ANT-11' }), ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : NOT_DELIVERING) }),
+    implement: c => ({ ...ok({ buildGate: gate(), commits: ['i'], branch: 'task-loop-ANT-11' }) }),
   })
   assert.equal(x.r.placement.mode, 'branch')
   assert.equal(x.r.placement.branch, 'task-loop-ANT-11')
