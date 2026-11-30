@@ -28,6 +28,10 @@ export type Row = {
   transcript: string
   /** The item file's path. */
   path: string
+  /** Why the item waits on a person (`list --review --json`); empty outside the review list. */
+  reviewReason: string
+  /** The file to review; empty outside the review list. */
+  reviewFile: string
 }
 
 export type Counts = { ready: number; proposed: number; blocked: number }
@@ -36,6 +40,8 @@ export type Counts = { ready: number; proposed: number; blocked: number }
 export type Now = {
   rows: Row[]
   validation: Row[]
+  /** The NEEDS REVIEW rows; absent when the CLI has no `list --review`. */
+  review?: Row[]
   counts: Counts
   /** Epoch ms of the refresh that produced this value; 0 before the first. */
   refreshedAt: number

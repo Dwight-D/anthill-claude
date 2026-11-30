@@ -36,6 +36,10 @@ export type Item = {
   path?: string
   ready?: boolean
   active?: boolean
+  /** `list --review --json` only: why the item waits on a person (validation, research-review, spec-review, escalated, blocked). */
+  'review-reason'?: string
+  /** `list --review --json` only: the file to review. */
+  'review-file'?: string
   /** `show --json` only: the item file's markdown body. */
   body?: string
 }
@@ -134,6 +138,8 @@ export const toRow = (item: Item, sessions: readonly SessionRecord[], nowMs: num
     ageMs: seen === null ? null : Math.max(0, nowMs - seen),
     transcript: str(rec?.transcript),
     path: str(item.path),
+    reviewReason: str(item['review-reason']),
+    reviewFile: str(item['review-file']),
   }
 }
 
@@ -150,18 +156,31 @@ export const countItems = (all: readonly Item[]): Counts => ({
  * `session list --json`.
  */
 export const buildNow = (
-  input: { active: readonly Item[]; all: readonly Item[]; sessions: readonly SessionRecord[] },
+  input: {
+    active: readonly Item[]
+    all: readonly Item[]
+    sessions: readonly SessionRecord[]
+    /** `list --review --json`; null or absent when the CLI cannot answer it. */
+    review?: readonly Item[] | null
+  },
   nowMs: number,
   turn: number,
 ): Now => {
-  const rows = input.active.filter(i => i.status === 'in-progress').map(i => toRow(i, input.sessions, nowMs))
-  const validation = input.active.filter(i => i.status === 'validation').map(i => toRow(i, input.sessions, nowMs))
-  return { rows, validation, counts: countItems(input.all), refreshedAt: nowMs, turn }
+  const reviewItems = input.review ?? null
+  const reviewKeys = new Set((reviewItems ?? []).map(i => i.id))
+  const keep = (i: Item) => !reviewKeys.has(i.id)
+  const rows = input.active.filter(i => i.status === 'in-progress' && keep(i)).map(i => toRow(i, input.sessions, nowMs))
+  const validation = input.active.filter(i => i.status === 'validation' && keep(i)).map(i => toRow(i, input.sessions, nowMs))
+  const value: Now = { rows, validation, counts: countItems(input.all), refreshedAt: nowMs, turn }
+  if (reviewItems) value.review = reviewItems.map(i => toRow(i, input.sessions, nowMs))
+  return value
 }
 
 /** The row for a key, in either section. */
 export const findRow = (now: Now, key: string): Row | undefined =>
-  now.rows.find(r => r.key === key) ?? now.validation.find(r => r.key === key)
+  now.rows.find(r => r.key === key) ??
+  now.validation.find(r => r.key === key) ??
+  now.review?.find(r => r.key === key)
 
 /** `12s`, `4m`, `3h`, `2d`; `?` when unknown. */
 export const formatAge = (ms: number | null): string => {
