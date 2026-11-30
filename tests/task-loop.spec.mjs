@@ -948,7 +948,7 @@ test('ANT-27: implementer returns the branch its commits landed on', async () =>
 })
 
 test('ANT-27: spec doc states the return-to-base rule and the changelog has an entry', () => {
-  assert.match(DOC, /check(s)?s+thes+recordeds+bases+branchs+back/)
-  assert.match(DOC, /nos+switch|do(es)?s+nots+switch/i)
+  assert.match(DOC, /check(s)?\s+the\s+recorded\s+base\s+branch\s+back/)
+  assert.match(DOC, /no\s+switch|do(es)?\s+not\s+switch/i)
   assert.match(CHANGELOG, /Unreleased[\s\S]*?base branch/)
 })
