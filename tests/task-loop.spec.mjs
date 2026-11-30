@@ -1259,3 +1259,200 @@ test('ANT-35: spec doc and changelog state placement; base-branch record text is
   assert.match(CHANGELOG, /Unreleased[\s\S]*?placement/)
   assert.doesNotMatch(SRC, /base branch/)
 })
+
+// ---------------------------------------------------------------- ANT-29: build gate, brokenTests, partial waves, spec layout
+
+const IMPL_GATE_FAIL = (extra = {}) => ({ ...ok({ buildGate: { command: 'GATE-CMD-Q', exitCode: 1, tail: 'boom' }, commits: ['i1'], branch: 'task-loop-ANT-11' }), ...extra })
+const PARTIAL = (remaining, extra = {}) => ({ ...ok({ buildGate: gate(), commits: ['p1'], branch: 'task-loop-ANT-11' }), status: 'partial', remaining, ...extra })
+const implCalls = calls => calls.filter(c => c.stage === 'implement')
+
+test('ANT-29: gate exit != 0 with empty brokenTests blocks naming the gate; no test-writer, no runner', async () => {
+  for (const bt of [undefined, []]) {
+    for (const p of [undefined, tested]) {
+      const x = await run(withKey(), { ...(p ? { plan: p } : {}), implement: IMPL_GATE_FAIL(bt === undefined ? {} : { brokenTests: bt }) })
+      assert.equal(x.r.outcome, 'blocked')
+      assert.match(x.r.reason, /build gate failed/)
+      assert.match(x.r.reason, /GATE-CMD-Q/)
+      assert.match(x.r.reason, /exit 1/)
+      assert.deepEqual(x.r.controllerCommands, blockCmd(x.r.reason))
+      assert.ok(!x.stages.includes('write-tests'))
+      assert.ok(!x.stages.includes('run-tests'))
+    }
+  }
+})
+
+test('ANT-29: gate exit 0 with empty brokenTests proceeds as before', async () => {
+  const { r, stages } = await run(withKey(), { plan: tested, implement: { ...IMPL_OK, brokenTests: [] } })
+  assert.deepEqual(stages, ['plan', 'explore', 'implement', 'write-tests', 'run-tests'])
+  assert.equal(r.outcome, 'delivered')
+  assert.deepEqual(r.brokenTests, [])
+  assert.equal(r.continuations, 0)
+})
+
+test('ANT-29: first pass, gate fails with brokenTests: the test-writer runs next with a BROKEN TESTS line naming the files', async () => {
+  const { r, calls, stages } = await run(withKey(), {
+    plan: tested,
+    implement: IMPL_GATE_FAIL({ brokenTests: ['tests/a.spec.mjs', 'tests/b.spec.mjs'] }),
+  })
+  assert.deepEqual(stages.slice(0, 4), ['plan', 'explore', 'implement', 'write-tests'])
+  const tw = calls.find(c => c.stage === 'write-tests')
+  assert.match(tw.prompt, /BROKEN TESTS/)
+  assert.ok(tw.prompt.includes('tests/a.spec.mjs'))
+  assert.ok(tw.prompt.includes('tests/b.spec.mjs'))
+  assert.deepEqual(r.brokenTests, ['tests/a.spec.mjs', 'tests/b.spec.mjs'])
+})
+
+test('ANT-29: first pass without broken tests: the test-writer prompt names no broken files', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  const tw = calls.find(c => c.stage === 'write-tests')
+  assert.doesNotMatch(tw.prompt, /BROKEN TESTS:\s*\S*\.spec/)
+})
+
+test('ANT-29: fix round: broken tests after the implementer run an extra test-writer call before the runner', async () => {
+  const { r, calls, stages } = await run(withKey(), {
+    plan: tested,
+    implement: [IMPL_OK, IMPL_GATE_FAIL({ brokenTests: ['tests/fix-broken.spec.mjs'] })],
+    'run-tests': [{ ...FAIL }, { ...PASS }],
+  })
+  assert.deepEqual(stages, ['plan', 'explore', 'implement', 'write-tests', 'run-tests', 'classify', 'implement', 'write-tests', 'run-tests'])
+  const tw = calls.filter(c => c.stage === 'write-tests')[1]
+  assert.match(tw.prompt, /BROKEN TESTS/)
+  assert.ok(tw.prompt.includes('tests/fix-broken.spec.mjs'))
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('ANT-29: fix round: a failing gate with empty brokenTests blocks', async () => {
+  const { r, stages } = await run(withKey(), {
+    plan: tested,
+    implement: [IMPL_OK, IMPL_GATE_FAIL()],
+    'run-tests': { ...FAIL },
+  })
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /build gate failed/)
+  assert.deepEqual(stages.slice(-2), ['classify', 'implement'])
+})
+
+test('ANT-29: trivial path, failing gate with brokenTests: no test-writer runs; the run is blocked on the gate', async () => {
+  const { r, stages } = await run(withKey(), { implement: IMPL_GATE_FAIL({ brokenTests: ['tests/x.spec.mjs'] }) })
+  assert.ok(!stages.includes('write-tests'))
+  assert.equal(r.outcome, 'blocked')
+  assert.ok(!r.controllerCommands.some(c => c[2] === 'deliver'))
+})
+
+test('ANT-29: misrouted is handled before the gate check', async () => {
+  const { r, stages } = await run(withKey(), {
+    plan: tested,
+    implement: [IMPL_OK, { ...MIS('R'), buildGate: { command: 'GATE-CMD-Q', exitCode: 1, tail: '' } }],
+    'run-tests': [{ ...FAIL }, { ...PASS }],
+  })
+  assert.doesNotMatch(r.reason || '', /build gate failed/)
+  assert.deepEqual(stages.slice(-3), ['implement', 'write-tests', 'run-tests'])
+})
+
+test('ANT-29: partial: a fresh implementer continues the remaining waves, then the run proceeds', async () => {
+  const { r, calls, stages } = await run(withKey(), {
+    implement: [PARTIAL(['W2', 'W3']), IMPL_OK],
+  })
+  assert.deepEqual(stages, ['plan', 'explore', 'implement', 'implement'])
+  const [first, second] = implCalls(calls)
+  assert.doesNotMatch(first.prompt, /CONTINUATION \d of 2/)
+  assert.match(second.prompt, /CONTINUATION 1 of 2/)
+  assert.match(second.prompt, /WAVES: W2, ?W3/)
+  assert.equal(r.continuations, 1)
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('ANT-29: partial: two continuations are allowed; the second is labelled 2 of 2', async () => {
+  const { r, calls } = await run(withKey(), {
+    implement: [PARTIAL(['W2', 'W3']), PARTIAL(['W3']), IMPL_OK],
+  })
+  const ic = implCalls(calls)
+  assert.equal(ic.length, 3)
+  assert.match(ic[2].prompt, /CONTINUATION 2 of 2/)
+  assert.match(ic[2].prompt, /WAVES: W3/)
+  assert.equal(r.continuations, 2)
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('ANT-29: partial after the bound blocks "incomplete: <waves>" and starts no further implementer', async () => {
+  const { r, calls, stages } = await run(withKey(), { implement: PARTIAL(['W4']) })
+  assert.equal(implCalls(calls).length, 3)
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /incomplete: W4/)
+  assert.deepEqual(r.controllerCommands, blockCmd(r.reason))
+  assert.ok(!stages.includes('write-tests'))
+})
+
+test('ANT-29: partial with an empty remaining blocks as incomplete without a continuation', async () => {
+  const { r, calls } = await run(withKey(), { implement: PARTIAL([]) })
+  assert.equal(implCalls(calls).length, 1)
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /incomplete/)
+})
+
+test('ANT-29: partial leaves the api slot empty: no deliver command', async () => {
+  const { r } = await run(withKey(), { implement: PARTIAL(['W2']) })
+  assert.ok(!r.controllerCommands.some(c => c[2] === 'deliver'))
+})
+
+test('ANT-29: tested path partial then done: write-tests runs once after the final implementer', async () => {
+  const { stages } = await run(withKey(), { plan: tested, implement: [PARTIAL(['W2']), IMPL_OK] })
+  assert.deepEqual(stages, ['plan', 'explore', 'implement', 'implement', 'write-tests', 'run-tests'])
+})
+
+test('ANT-29: IMPLEMENT schema: status enum has partial; brokenTests and remaining are string arrays', async () => {
+  const { calls } = await run(withKey())
+  const s = calls.find(c => c.stage === 'implement').opts.schema
+  assert.ok(s.properties.status.enum.includes('partial'))
+  assert.equal(s.properties.brokenTests.type, 'array')
+  assert.equal(s.properties.brokenTests.items.type, 'string')
+  assert.equal(s.properties.remaining.type, 'array')
+  assert.equal(s.properties.remaining.items.type, 'string')
+})
+
+test('ANT-29: implementer contract: brokenTests, partial/remaining, selective spec reading, followups only for out-of-scope', async () => {
+  const { calls } = await run(withKey())
+  const p = calls.find(c => c.stage === 'implement').prompt
+  assert.match(p, /brokenTests/)
+  assert.match(p, /partial/)
+  assert.match(p, /remaining/)
+  assert.ok(p.includes("grep -n '^#'"))
+  assert.match(p, /WAVES/)
+  assert.match(p, /out-of-scope/i)
+})
+
+test('ANT-29: test-writer contract: compile repair only in the listed broken files, no assertion changes', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  const p = calls.find(c => c.stage === 'write-tests').prompt
+  assert.match(p, /BROKEN TESTS/)
+  assert.match(p, /compile/i)
+  assert.match(p, /assertion/i)
+})
+
+test('ANT-29: spec-writer contract: core of about 150 lines plus one "## Wave <id>" section per wave', async () => {
+  const { calls } = await run(withKey({ preset: 'full' }), { plan: () => plan({ needsResearch: true, wroteBriefSpec: false }) })
+  const p = calls.find(c => c.stage === 'spec').prompt
+  assert.match(p, /150/)
+  assert.ok(p.includes('## Wave <id>'))
+  assert.match(p, /Waves index/)
+  assert.match(p, /Acceptance/)
+  assert.match(p, /How to verify/)
+})
+
+test('ANT-29: brief spec stays 10 to 30 lines and is read whole', async () => {
+  const { calls } = await run(withKey({ preset: 'full' }), { plan: () => plan({ needsResearch: true, wroteBriefSpec: false }) })
+  const text = calls.map(c => c.prompt).join('\n')
+  assert.match(text, /10(-|\sto\s)30 lines/)
+})
+
+test('ANT-29: spec doc and changelog state the build gate, partial continuation and spec layout', () => {
+  assert.match(DOC, /F-TL-F09/)
+  assert.match(DOC, /F-TL-F10/)
+  assert.match(DOC, /brokenTests/)
+  assert.match(DOC, /partial/)
+  assert.match(DOC, /CONTINUATION/)
+  assert.match(DOC, /incomplete: /)
+  assert.ok(DOC.includes('## Wave <id>'))
+  assert.match(CHANGELOG, /Unreleased[\s\S]*?brokenTests/)
+  assert.match(CHANGELOG, /Unreleased[\s\S]*?partial/)
+})

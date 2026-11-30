@@ -58,9 +58,11 @@ const REVIEW = { type: 'object', required: ['verdict', 'findings', 'summary'],
     escalation: ESCALATION } }
 
 const IMPLEMENT = { type: 'object', required: ['status', 'reason', 'summary', 'buildGate', 'commits', 'branch'],
-  properties: { status: { enum: ['done', 'blocked', 'escalate', 'misrouted'] }, reason: STR, summary: STR,
+  properties: { status: { enum: ['done', 'partial', 'blocked', 'escalate', 'misrouted'] }, reason: STR, summary: STR,
     branch: STR, buildGate: GATE, commits: { type: 'array', items: STR }, escalation: ESCALATION,
     followups: { type: 'array', items: STR },
+    brokenTests: { type: 'array', items: STR },   // test files that fail to compile under the change (gate exit != 0)
+    remaining: { type: 'array', items: STR },     // wave ids not yet implemented (status partial)
     acceptanceChecks: { type: 'array', items: CHECK } } }
 
 const WRITE_TESTS = { type: 'object', required: ['status', 'reason', 'summary', 'compileGate', 'files', 'commits'],
@@ -88,6 +90,7 @@ const PRESETS = {
 }
 const TESTED = ['unit', 'http', 'unity-play', 'ui-flow']
 const MAX_FIX_ROUNDS = 2
+const MAX_CONTINUATIONS = 2
 const COMMITTING = ['implement', 'write-tests', 'run-tests', 'deliver']
 const ROLES = {
   lead:          { type: 'loop-thinker',    model: 'sonnet', effort: 'medium' },
@@ -155,7 +158,7 @@ if (a.error) return { outcome: 'blocked', key: args && args.key, reason: `bad ar
 
 let KEY = a.key
 const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, testModes: [],
-              stagesRun: [], agents: 0, fixRounds: 0, deliveredBy: null, evidence: {}, commits: [], branch: '', placement: a.placement,
+              stagesRun: [], agents: 0, fixRounds: 0, continuations: 0, brokenTests: [], deliveredBy: null, evidence: {}, commits: [], branch: '', placement: a.placement,
               followups: [], controllerCommands: [], heldClaim: false, takenOverFrom: '',
               workDir: `.anthill/backlog/work/${KEY}`,
               models: Object.fromEntries(Object.entries(a.roles).map(([k, v]) => [k, v.model])) }
@@ -196,10 +199,29 @@ async function run(stageName, roleName, prompt, schema, phaseTitle, allowMisrout
   if (roleName === 'implementer' && out.path === 'trivial') recordChecks(r, 'implementer')
   if (r.status === 'blocked') throw stop('blocked', { reason: `${stageName}: ${r.reason}` })
   if (r.status === 'escalate') throw stop('escalate', { escalation: r.escalation, reason: `${stageName}: ${r.reason}` })
+  if (roleName === 'implementer' && r.buildGate && r.buildGate.exitCode !== 0) {
+    const broken = Array.isArray(r.brokenTests) ? r.brokenTests : []
+    if (broken.length === 0)
+      throw stop('blocked', { reason: `${stageName}: build gate failed: ${r.buildGate.command} (exit ${r.buildGate.exitCode})` })
+    out.brokenTests.push(...broken)                        // the test-writer repairs exactly these files next
+  }
   if (r.followups) out.followups.push(...r.followups)
   if (r.commits) out.commits.push(...r.commits)
   if (roleName === 'implementer' && r.branch) out.branch = r.branch
   return r
+}
+
+// Implement with continuation: a partial return starts a fresh implementer for the remaining waves.
+async function implementStage(c, evidence, phaseTitle, allowMisrouted = false) {
+  let impl = await run('implement', 'implementer', implementPrompt(c, evidence), IMPLEMENT, phaseTitle, allowMisrouted)
+  while (impl.status === 'partial') {
+    const left = Array.isArray(impl.remaining) ? impl.remaining : []
+    if (left.length === 0 || out.continuations >= MAX_CONTINUATIONS)
+      throw stop('blocked', { reason: `incomplete: ${left.length ? left.join(', ') : 'no remaining waves named'}` })
+    out.continuations += 1
+    impl = await run('implement', 'implementer', implementPrompt(c, evidence, left), IMPLEMENT, phaseTitle, allowMisrouted)
+  }
+  return impl
 }
 
 // Delivery is a controller command: the script validates the return, then emits stage + deliver
@@ -306,7 +328,7 @@ try {
   const implEvidence = !tested && a.until === 'end'
   if (!s.api) {
     phase('Implement')
-    const impl = await run('implement', 'implementer', implementPrompt(null, implEvidence ? 'new' : null), IMPLEMENT, 'Implement')
+    const impl = await implementStage(null, implEvidence ? 'new' : null, 'Implement')
     out.evidence.build = { by: 'implementer', ...impl.buildGate }
     s.api = true
     if (implEvidence) return delivered(impl, 'implementer')
@@ -322,7 +344,7 @@ try {
   // ---- tests (the runner supplies evidence.md on pass; the controller delivers) ----
   phase('Test')
   if (!s.tests) {
-    const wt = await run('write-tests', 'test-writer', writeTestsPrompt(null), WRITE_TESTS, 'Test')
+    const wt = await run('write-tests', 'test-writer', writeTestsPrompt(null, null, out.brokenTests), WRITE_TESTS, 'Test')
     out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
     s.tests = true
   }
@@ -345,13 +367,19 @@ try {
     if (c.cause === 'unclear') throw stop('escalate', { reason: 'test failure cause unclear', escalation: classifyEscalation(c) })
     out.fixRounds += 1
     if (c.cause === 'product-bug') {
-      const impl = await run('implement', 'implementer', implementPrompt(c, false), IMPLEMENT, 'Test', true)
+      out.brokenTests = []
+      out.continuations = 0
+      const impl = await implementStage(c, false, 'Test', true)
       if (impl.status === 'misrouted') {
         out.fixRounds += 1                                   // the reroute is a fix round
         const wt = await run('write-tests', 'test-writer', writeTestsPrompt(c, impl.reason), WRITE_TESTS, 'Test')
         out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
       } else {
         out.evidence.build = { by: 'implementer', ...impl.buildGate }
+        if (out.brokenTests.length) {                          // compile repair of exactly those test files
+          const wt = await run('write-tests', 'test-writer', writeTestsPrompt(null, null, out.brokenTests), WRITE_TESTS, 'Test')
+          out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
+        }
       }
     } else {
       const wt = await run('write-tests', 'test-writer', writeTestsPrompt(c), WRITE_TESTS, 'Test')
@@ -423,10 +451,12 @@ function specPrompt(depth) {
   ])
 }
 
-function implementPrompt(c, evidence) {
+function implementPrompt(c, evidence, waves) {
   const lines = [evidence === 'resume'
     ? `EVIDENCE: yes. RESUME: api.md was written by an earlier launch. Re-read the stage files, confirm the change is present, re-run the build gate and update api.md's Build gate section, run the acceptance checks, write evidence.md. Make no other change.`
     : `EVIDENCE: ${evidence ? 'yes' : 'no'}`]
+  if (waves) lines.push(
+    `CONTINUATION ${out.continuations} of ${MAX_CONTINUATIONS}: an earlier implementer returned partial. WAVES: ${waves.join(', ')}. Implement only these waves; the others are committed.`)
   if (c) lines.push(
     `FIX ROUND ${out.fixRounds}: the lead classified the last test report as a product bug.`,
     `Lead's instructions: ${c.instructions}`,
@@ -434,8 +464,11 @@ function implementPrompt(c, evidence) {
   return facts('implement', lines)
 }
 
-function writeTestsPrompt(c, misroutedReason) {
+function writeTestsPrompt(c, misroutedReason, broken) {
   const lines = []
+  if (broken && broken.length) lines.push(
+    `BROKEN TESTS: the implementer's build gate failed because these test files no longer compile: ${broken.join(', ')}.`,
+    `Repair compilation in exactly those files (signatures, imports, names). Change no assertion and no expected value.`)
   if (c && misroutedReason) lines.push(
     `FIX ROUND ${out.fixRounds}: the implementer returned misrouted: ${misroutedReason}. The fix is a test edit.`,
     `Lead's instructions: ${c.instructions}`,
@@ -532,13 +565,13 @@ Your prompt is an explore brief: repo and stack, the task, a numbered list of wh
 Facts only. Write no other file.
 Must not: recommend, edit any other file.`,
     'spec-writer': `ROLE: spec-writer. You write the full spec.
-Read requirements.md, research.md, context.md, instructions.md and the item (those that are filled). Write spec.md at depth full: \`# Spec — <KEY>\`, \`Depth: full\`, then headings Goal, Design (the design, data shapes, signatures to add or change, edge cases), Files (each file with one line of intent), Tests (the tests that cover the change and their mode, or "none (trivial path: <reason>)"), Acceptance (observable outcomes; copied or expanded from the item), How to verify (build gate command; test recipe names from bindings). Every claim about existing code carries a file:line reference. Name per change the implementation files, the tests and whether it is on the trivial path. Never give the implementer a "run these tests" done check.
+Read requirements.md, research.md, context.md, instructions.md and the item (those that are filled). Write spec.md at depth full: \`# Spec — <KEY>\`, \`Depth: full\`, then a core of about 150 lines with headings Goal, Design (the design, data shapes, signatures to add or change, edge cases), Waves index (one line per wave: id, what, files), Files (each file with one line of intent), Tests (the tests that cover the change and their mode, or "none (trivial path: <reason>)"), Acceptance (observable outcomes; copied or expanded from the item), How to verify (build gate command; test recipe names from bindings); then one \`## Wave <id>\` section per wave holding that wave's detail, so readers read the core, \`grep -n '^#'\` and only the sections they need. Every claim about existing code carries a file:line reference. Name per change the implementation files, the tests and whether it is on the trivial path. Never give the implementer a "run these tests" done check.
 Must not: edit code; decide questions requirements.md leaves open (escalate instead).`,
     reviewer: `ROLE: reviewer. You are the agent gate. Your prompt names the file under review.
 Read the gated file, the item, requirements.md and instructions.md. Check completeness against the item's acceptance, internal consistency, claims about code (spot-check the file:line references) and, for a spec, that it names per change the implementation files, the tests and the path, and gives the implementer no "run these tests" done check. Return pass; revise with concrete findings (issue and fix); or escalate when the output rests on an undecided product question. You run no stage command.
 Must not: create, edit or delete any file.`,
     implementer: `ROLE: implementer. You make the change, and on the trivial path supply the evidence the controller delivers.
-Read spec.md and context.md when filled (and, in a fix round, the lead's instructions and the failure observations in your prompt). Before the first change run \`git branch --show-current\`: it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Implement. Run the build gate from .anthill/task-loop/bindings.md until it passes. Commit path-scoped with the key in the message, per "Branch and commit policy" in .anthill/task-loop/bindings.md (commit conventions). Return in \`branch\` the branch you confirmed. In a fix round, when the lead's instructions require creating, editing or deleting a test file or fixture, make no change and return status \`misrouted\` with a reason naming the test and why the fix belongs to the test-writer; buildGate {command:'', exitCode:0}, commits [], branch = current branch; write no api.md. Write api.md last: \`# API — <KEY>\`, ## Summary (one paragraph), ## Interfaces (per public symbol, endpoint or command: exact signature, behaviour, errors), ## Edge cases, ## Files changed (paths, one line each), ## Commits (hashes, one per line), ## Build gate (command, exit code, last lines of output).
+Read context.md when filled and spec.md as follows: a brief spec whole; a full spec is a core (Goal, Design, Waves index, Acceptance, How to verify) plus one section per wave, so read the core, run \`grep -n '^#' spec.md\`, then read only the sections of the waves you implement (a prompt line \`WAVES: <ids>\` names them). (In a fix round, the lead's instructions and the failure observations in your prompt). Before the first change run \`git branch --show-current\`: it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Implement. Run the build gate from .anthill/task-loop/bindings.md until it passes. When the gate cannot pass because existing test files no longer compile under your change, do not edit them: return the gate as it exits and list those files in brokenTests (the test-writer repairs them); a failing gate with empty brokenTests blocks the run. When you cannot finish every wave in your turn, commit the finished waves, write no api.md and return status \`partial\` with remaining = the unfinished wave ids; a fresh implementer continues (at most 2 continuations). followups are for out-of-scope finds only, never for unfinished work. Commit path-scoped with the key in the message, per "Branch and commit policy" in .anthill/task-loop/bindings.md (commit conventions). Return in \`branch\` the branch you confirmed. In a fix round, when the lead's instructions require creating, editing or deleting a test file or fixture, make no change and return status \`misrouted\` with a reason naming the test and why the fix belongs to the test-writer; buildGate {command:'', exitCode:0}, commits [], branch = current branch; write no api.md. Write api.md last: \`# API — <KEY>\`, ## Summary (one paragraph), ## Interfaces (per public symbol, endpoint or command: exact signature, behaviour, errors), ## Edge cases, ## Files changed (paths, one line each), ## Commits (hashes, one per line), ## Build gate (command, exit code, last lines of output).
 EVIDENCE: yes (trivial path only): after the build gate passes and the commits, and before writing api.md, run the acceptance checks: read the item's ## Acceptance (\`anthill backlog show <KEY>\`), identify every evidence command or check it names (a named check without a literal command becomes the command that performs it), run each, and report each in acceptanceChecks (check = the acceptance wording, command, exitCode, passed, tail = last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). A failing check is fixed against the spec and re-run, like the build gate. A check that still fails or cannot run: return blocked with reason "acceptance check failed: <check>: <command> (exit <code>)", write no api.md and no evidence.md. A check that is a test suite, test recipe or test runner is not yours: return blocked with reason "acceptance check is a test on the trivial path: <check>". All checks pass, or none named: write api.md, then evidence.md with \`# Evidence — <KEY>\`, \`Path: trivial\`, then ## Build gate (implementer, api.md) and ## Commits, both copied verbatim from api.md, and ## Acceptance checks (one entry per check: check, command, exit code, last lines; or the line "none named"); add no other claim. Run no \`anthill backlog\` deliver or stage-deliver command: the controller delivers from your return.
 With EVIDENCE: no, run no acceptance check and write no evidence.md.
 A prompt that says RESUME: api.md exists from an earlier launch; re-run the build gate and the acceptance checks (no fixing), update api.md's Build gate section, write evidence.md; a check that does not pass returns blocked as above; make no other change.
@@ -546,6 +579,7 @@ Allowed evidence: the build gate (command, exit code) and, with EVIDENCE: yes, t
 Must not: create, edit or delete test files or fixtures; run any test suite, test recipe or test runner; claim tests pass; deliver, ever.`,
     'test-writer': `ROLE: test-writer. You write the tests.
 Read spec.md (its Tests and Acceptance), api.md, the item's verify and Acceptance, the test recipes in .anthill/task-loop/bindings.md and existing tests for conventions. Write test cases derived from the spec and acceptance, not from the implementation. Before committing run \`git branch --show-current\`: it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Run the test compile gate from bindings; commit path-scoped with the key in the message, per "Branch and commit policy" in .anthill/task-loop/bindings.md (commit conventions). Write tests.md: \`# Tests — <KEY>\`, ## Cases (numbered: case -> which acceptance line or spec requirement it covers), ## Files (test files created or modified), ## Recipe (test mode(s) and the bindings recipe name(s) the runner uses, with arguments), ## Commits, ## Compile gate (command, exit code, last lines of output).
+A prompt with BROKEN TESTS: edit only the listed files, only to restore compilation (signatures, imports, names); change no assertion or expected value.
 In a fix round: edit only the test files listed in this run's tests.md. A failing test that tests.md does not list is outside the run.
 Allowed evidence: the tests compile.
 Must not: read implementation files beyond the signatures api.md lists (you may open a file api.md names to confirm a signature, never to derive expected behaviour); run the tests; edit implementation files; weaken or delete a test this run did not write; deliver.`,

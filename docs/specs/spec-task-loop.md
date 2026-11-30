@@ -256,7 +256,12 @@ then a `Docs` list. Required headings:
 
 **F-TL-W14 `spec.md`** — the implementer's one contract on every path. It
 exists at two depths; both carry the same required headings so the
-implementer and test writer read one shape.
+implementer and test writer read one shape. A brief spec is 10 to 30 lines
+and read whole. A full spec is a core of about 150 lines (Goal, Design,
+Waves index with one line per wave, Acceptance, How to verify) plus one
+`## Wave <id>` section per wave. Readers read the core, run
+`grep -n '^#' spec.md`, then read only the sections they need; each
+implementer call names its waves (`WAVES: <ids>`).
 
 ```
 # Spec — <KEY>
@@ -556,6 +561,26 @@ its reviser on `revise` is the lead.
   branch checked out). The reroute counts as a fix round: `fixRounds`
   increments and the test-writer runs with the misrouted reason and the
   lead's instructions, then the runner.
+- **F-TL-F09** Build gate enforcement. The implementer return carries
+  `brokenTests: string[]`, the existing test files that no longer compile
+  under the change. After every implementer return (first pass and fix
+  rounds) with `buildGate.exitCode != 0`: an empty `brokenTests` ends the
+  run `outcome: blocked` with reason `implement: build gate failed:
+  <command> (exit <n>)`; a non-empty `brokenTests` makes the test-writer run
+  next (first pass: the normal test-writer call; fix round: an extra call
+  after the implementer), with a `BROKEN TESTS` line naming the files. The
+  test-writer contract allows compile repair in exactly those files
+  (signatures, imports, names) and no change to any assertion or expected
+  value. The implementer never edits the files itself.
+- **F-TL-F10** Partial waves. When the implementer cannot finish every
+  wave of a full spec in one turn it commits the finished waves, writes no
+  `api.md` and returns `status: partial` with `remaining: [wave ids]`. The
+  script starts a fresh implementer whose prompt carries
+  `CONTINUATION <n> of 2` and `WAVES: <remaining ids>`, at most 2
+  continuations per implement stage. A further partial return, or a partial
+  return with empty `remaining`, ends the run `outcome: blocked` with
+  reason `incomplete: <waves>`; the `api` slot stays empty. `followups`
+  carry out-of-scope finds only, never unfinished work.
 - **F-TL-F03** At most 2 fix rounds per launch. A third failing report ends
   the run with `outcome: escalate`, carrying the last report and both
   classifications.
@@ -705,9 +730,11 @@ const REVIEW = { type: 'object', required: ['verdict', 'findings', 'summary'],
     escalation: ESCALATION } }
 
 const IMPLEMENT = { type: 'object', required: ['status', 'reason', 'summary', 'buildGate', 'commits'],
-  properties: { status: { enum: ['done', 'blocked', 'escalate', 'misrouted'] }, reason: STR, summary: STR,
+  properties: { status: { enum: ['done', 'partial', 'blocked', 'escalate', 'misrouted'] }, reason: STR, summary: STR,
     buildGate: GATE, commits: { type: 'array', items: STR }, escalation: ESCALATION,
     followups: { type: 'array', items: STR },
+    brokenTests: { type: 'array', items: STR },   // test files that fail to compile under the change (gate exit != 0)
+    remaining: { type: 'array', items: STR },     // wave ids not yet implemented (status partial)
     acceptanceChecks: { type: 'array', items: CHECK } } }   // present with EVIDENCE: yes
 
 const WRITE_TESTS = { type: 'object', required: ['status', 'reason', 'summary', 'compileGate', 'files', 'commits'],
