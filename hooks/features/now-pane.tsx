@@ -98,14 +98,25 @@ const ensureInstall = async ($: Dollar): Promise<Install | null> => {
   return found
 }
 
+/** The review list, or null (absent) when the command failed or printed no JSON array. */
+const parseReview = (text: string | null): Item[] | null => {
+  if (text === null) return null
+  try {
+    return Array.isArray(JSON.parse(text)) ? parseList<Item>(text) : null
+  } catch {
+    return null
+  }
+}
+
 const refreshOnce = async ($: Dollar) => {
   const found = await ensureInstall($)
   if (!found) return
   const { root, prefix } = found
-  const [active, all, sessions] = await Promise.all([
+  const [active, all, sessions, review] = await Promise.all([
     run($, root, ['backlog', 'list', '--active', '--json']),
     run($, root, ['backlog', 'list', '--json']),
     run($, root, ['session', 'list', '--json']),
+    run($, root, ['backlog', 'list', '--review', '--json']),
   ])
   // A failed command keeps the last good state.
   if (active === null || all === null) return
@@ -115,6 +126,7 @@ const refreshOnce = async ($: Dollar) => {
       active: parseList<Item>(active),
       all: parseList<Item>(all),
       sessions: sessions === null ? [] : parseList<SessionRecord>(sessions),
+      review: parseReview(review),
     },
     at,
     turn,
@@ -280,7 +292,8 @@ export const nowPane: Register = on => {
       )
     }
 
-    const section = (name: string, rows: Row[], offset: number) => (
+    const reviewRows = state.review ?? []
+    const section = (name: string, rows: Row[], offset: number, review = false) => (
       <Box flexDirection="column">
         <Text weight="bold" dimColor>
           {name} ({rows.length})
@@ -290,13 +303,21 @@ export const nowPane: Register = on => {
           <Box key={`row:${r.key}`} flexDirection="column" hover={{ scope: `now:${r.key}` }}>
             <Box flexDirection="row" gap={1}>
               <Button key={`open:${r.key}`} plain label={r.key} hotkey={rowHotkey(offset + i)} onPress={() => void select($, r.key)} />
-              <Text color={pillColor(r.status)}>{r.stage ? `${r.status} � ${r.stage}` : r.status}</Text>
+              <Text color={pillColor(r.status)}>{r.stage ? `${r.status} · ${r.stage}` : r.status}</Text>
               <Text>{r.claimedBy || 'unclaimed'}</Text>
               {!inline && r.session8 && <Text dimColor>{r.session8}</Text>}
               <Text dimColor>{formatAge(r.ageMs)}</Text>
               {!inline && <Text dimColor>{r.workstream}</Text>}
               {inline && <Text dimColor>{truncate(r.summary, Math.max(10, columns - 40))}</Text>}
             </Box>
+            {review && (
+              <Box paddingLeft={2} flexDirection="row" gap={1}>
+                <Text color="yellow">{r.reviewReason}</Text>
+                <Text dimColor wrap="truncate-end">
+                  {r.reviewFile}
+                </Text>
+              </Box>
+            )}
             {!inline && (
               <Box paddingLeft={2}>
                 <Text dimColor wrap="truncate-end">
@@ -315,16 +336,16 @@ export const nowPane: Register = on => {
           <Text dimColor>
             Anthill · {found.prefix} · active {state.rows.length} · validation {state.validation.length} · ready {state.counts.ready}
           </Text>
-          {[...state.rows, ...state.validation].map((r, i) => (
+          {[...state.rows, ...state.validation, ...reviewRows].map((r, i) => (
             <Box key={`row:${r.key}`} flexDirection="row" gap={1}>
               <Button key={`open:${r.key}`} plain label={r.key} hotkey={rowHotkey(i)} onPress={() => void select($, r.key)} />
-              <Text color={pillColor(r.status)}>{r.stage ? `${r.status} � ${r.stage}` : r.status}</Text>
+              <Text color={pillColor(r.status)}>{r.stage ? `${r.status} · ${r.stage}` : r.status}</Text>
               <Text>{r.claimedBy || 'unclaimed'}</Text>
               <Text dimColor>{formatAge(r.ageMs)}</Text>
               <Text dimColor>{truncate(r.summary, Math.max(10, columns - 40))}</Text>
             </Box>
           ))}
-          {state.rows.length + state.validation.length === 0 && <Text dimColor>nothing active</Text>}
+          {state.rows.length + state.validation.length + reviewRows.length === 0 && <Text dimColor>nothing active</Text>}
         </Box>
       )
     }
@@ -335,12 +356,16 @@ export const nowPane: Register = on => {
           ↻ {state.refreshedAt ? `${formatAge(at - state.refreshedAt)} ago` : 'never'} · turn {state.turn}
         </Text>
         {section('ACTIVE', state.rows, 0)}
-        {section('VALIDATION', state.validation, state.rows.length)}
-        <Box flexDirection="column">
-          <Text weight="bold" dimColor>
-            BLOCKED ({state.counts.blocked})
-          </Text>
-        </Box>
+        {(!state.review || state.validation.length > 0) && section('VALIDATION', state.validation, state.rows.length)}
+        {state.review ? (
+          section('NEEDS REVIEW', reviewRows, state.rows.length + state.validation.length, true)
+        ) : (
+          <Box flexDirection="column">
+            <Text weight="bold" dimColor>
+              BLOCKED ({state.counts.blocked})
+            </Text>
+          </Box>
+        )}
         <Text dimColor>{footerText(state, at)}</Text>
         <Text dimColor>1-9 open a row · Tab walks · Esc returns the keys · /ant help for all keys</Text>
       </Box>
