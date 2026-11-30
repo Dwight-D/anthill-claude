@@ -16,8 +16,8 @@ Claude Code mods (a Claude Code plugin) for Anthill sessions: UI, hooks, and oth
 
 The plugin ships two skills in `skills/`, loaded from the plugin root on install:
 
-- `explore` (parent side) — spawns a haiku `Explore` subagent with a self-contained brief and works from its fact report. Invoked by agents on their own or by the user as `/explore`.
-- `worker-explore` (explorer side) — the report contract the explorer follows (facts only, read-only, numbered sections, length cap). Agent-only; invoked as the first line of the explorer brief.
+- `explore` (parent side) — spawns an `anthill-claude:explorer` subagent (haiku) with a self-contained brief and works from its fact report. Invoked by agents on their own or by the user as `/explore`.
+- `worker-explore` (explorer side) — the report contract the explorer follows (facts only, read-only, numbered sections, length cap). Agent-only; preloaded into the `explorer` type.
 
 ### task-loop
 
@@ -29,16 +29,21 @@ A Workflow script, `workflows/task-loop.js`, launched from the main session (nor
 
 Only `key` is required. Presets: `build` (default), `spec`, `research`, `full`. `until` is one of `research | spec | implement | end`; `gates` entries are `none | agent | escalate`; `specDepth` is `auto | full | brief`. It returns `{outcome: 'delivered' | 'review' | 'blocked' | 'escalate', key, stage, path, testModes, stagesRun, agents, fixRounds, deliveredBy, evidence, commits, workDir, controllerCommands, heldClaim, ...}`; the controller runs `controllerCommands` in order. Stage outputs live in the item's untracked work directory `.anthill/backlog/work/<KEY>/`; a relaunch continues from the first empty slot. Needs `anthill` 0.3.0+ and, for tested items, `.anthill/task-loop/bindings.md`.
 
-Agent types in `agents/` (tool profiles; the roles, models and efforts are set by the workflow):
+Agent types in `agents/` (tool profiles; the loop's roles, models and efforts are set by the workflow). Each starts at roughly a quarter to a third of a general-purpose subagent's cost, because it lists only the tools it needs and no skill listing.
 
-| Type | Tools | Roles |
+| Type | Tools | Use |
 | --- | --- | --- |
-| `explorer` | Read, Glob, Grep, Write, Bash; skill `worker-explore` | explorer |
-| `thinker` | Read, Glob, Grep, Write, Bash | lead, spec-writer, reviewer |
-| `coder` | Read, Glob, Grep, Edit, Write, Bash, PowerShell | implementer, test-writer, test-runner |
-| `researcher` | Read, Glob, Grep, Write, Bash, WebSearch, WebFetch | researcher |
-| `frontend-tester` | `coder` tools + `claude-in-chrome` MCP tools | test-runner for `ui-flow` items (session started with Chrome) |
-| `sheets` | Read, Write, Bash, PowerShell, Google Sheets MCP tools; skill `xlsx` | none in the loop (spreadsheet work) |
+| `explorer` | Read, Glob, Grep, Write, Bash; skill `worker-explore` | loop explorer role; the `explore` skill's discovery agent |
+| `loop-thinker` | Read, Glob, Grep, Write, Bash | loop lead, spec-writer, reviewer |
+| `loop-coder` | Read, Glob, Grep, Edit, Write, Bash, PowerShell | loop implementer, test-writer, test-runner |
+| `loop-researcher` | Read, Glob, Grep, Write, Bash, WebSearch, WebFetch | loop researcher |
+| `loop-frontend-tester` | `loop-coder` tools + `claude-in-chrome` MCP tools | loop test-runner for `ui-flow` items (session started with Chrome) |
+| `coder` | `loop-coder` tools + SendMessage; skill `autonomous` | hand-written implement, write-tests, run-tests, docs briefs |
+| `thinker` | `loop-thinker` tools + SendMessage; skill `autonomous` | hand-written investigate, spec, review briefs |
+| `researcher` | `loop-researcher` tools + SendMessage; skill `autonomous` | hand-written investigate briefs that need the web |
+| `sheets` | Read, Write, Bash, PowerShell, Google Sheets MCP tools; skill `xlsx` | spreadsheet work outside the loop |
+
+Spawn a worker type with `subagent_type: "anthill-claude:<type>"` in place of `general-purpose`. The worker types preload the Anthill framework's `autonomous` skill (a project skill), so a brief opening with `/autonomous` works without the Skill tool.
 
 The Now pane shows `<status> · <stage>` on an item row while it carries a stage.
 

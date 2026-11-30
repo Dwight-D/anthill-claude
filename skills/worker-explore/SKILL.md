@@ -1,6 +1,6 @@
 ---
 name: worker-explore
-description: The explorer-side contract for a codebase discovery search. Agent-only - invoked as the first line of an explorer subagent's brief by the explore skill, never by the user. Search, then report facts only.
+description: The explorer-side contract for a codebase discovery search. Agent-only - preloaded into the anthill-claude explorer agent type, never invoked by the user. Search, then report facts only.
 ---
 
 # worker-explore (explorer)

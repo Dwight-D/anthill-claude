@@ -39,7 +39,7 @@ changelogs cite them.
 | **attachment** | A slot filled by pointing at an existing document instead of a copy (`anthill backlog attach`), stored as a pointer file `<slot>.attach`. |
 | **stage** | One step of the loop: `plan`, `research`, `explore`, `spec`, `implement`, `write-tests`, `run-tests`, `deliver`. Each stage is run by one agent call; two stages share a call where §1.4 says so (plan with a brief spec; delivery with the last working stage). The item's current stage is the `stage` frontmatter field (§5.1). |
 | **role** | The fixed contract an agent works under: `lead`, `researcher`, `explorer`, `spec-writer`, `reviewer`, `implementer`, `test-writer`, `test-runner`. Each is prompt text in the workflow script, run on an agent type (§4). |
-| **agent type** | A tool profile shipped in the plugin's `agents/` directory (`explorer`, `thinker`, `coder`, `researcher`, and the opt-in `frontend-tester`, `sheets`). Several roles share a type; the call supplies the role contract, model and effort (§4.1). |
+| **agent type** | A tool profile shipped in the plugin's `agents/` directory (the loop types `explorer`, `loop-thinker`, `loop-coder`, `loop-researcher`, `loop-frontend-tester`; the worker types `thinker`, `coder`, `researcher` for hand-written briefs; the opt-in `sheets`). Several roles share a type; the call supplies the role contract, model and effort (§4.1). |
 | **gate** | A checkpoint after `research` and after `spec`, set per launch to `none`, `agent` or `escalate` (§3.6). |
 | **preset** | A named argument set for a common entry point: `research`, `spec`, `build`, `full` (§3.2). |
 | **lead** | The role that makes the loop's judgement calls: it reads the item and the CLI's slot state at `plan` and, in the same call, writes the brief spec on the small-task path; it classifies test failures in the fix loop. It never implements, writes tests or runs tests. |
@@ -136,17 +136,17 @@ steps that one role can do in one call:
 
 Resulting agent starts per run:
 
-Start cost per type: `explorer` 9.1k (measured); `thinker` ~9k, `coder`
-~13k, `researcher` ~11k (estimates, measured in wave 5).
+Start cost per type: `explorer` 9.1k (measured); `loop-thinker` ~9k, `loop-coder`
+~13k, `loop-researcher` ~11k (estimates, measured in wave 5).
 
 | Path | Agents (type) | Count | Start cost |
 |---|---|---|---|
-| Trivial path, brief spec | lead (thinker), explorer (explorer), implementer (coder) | 3 | ~31k (3 general-purpose starts: 113k) |
-| Tested path, brief spec, no fix rounds | lead, explorer, implementer, test-writer (coder), test-runner (coder) | 5 | ~57k (5 general-purpose starts: 188k) |
+| Trivial path, brief spec | lead (loop-thinker), explorer (explorer), implementer (loop-coder) | 3 | ~31k (3 general-purpose starts: 113k) |
+| Tested path, brief spec, no fix rounds | lead, explorer, implementer, test-writer (loop-coder), test-runner (loop-coder) | 5 | ~57k (5 general-purpose starts: 188k) |
 | Each fix round | + lead (classify), + implementer or test-writer, + test-runner | +3 | +~35k |
-| Full spec | + spec-writer (thinker) | +1 | +~9k |
-| Research | + researcher (researcher) | +1 | +~11k |
-| Each `agent` gate that runs | + reviewer (thinker) (+ the producer once on `revise`) | +1 or +2 | +~9k or more |
+| Full spec | + spec-writer (loop-thinker) | +1 | +~9k |
+| Research | + researcher (loop-researcher) | +1 | +~11k |
+| Each `agent` gate that runs | + reviewer (loop-thinker) (+ the producer once on `revise`) | +1 or +2 | +~9k or more |
 
 A slot filled before launch removes its stage's agent from the count.
 
@@ -740,14 +740,14 @@ const TESTED = ['unit', 'http', 'unity-play', 'ui-flow']
 const MAX_FIX_ROUNDS = 2
 // Role → agent type, model, effort (§4.2).
 const ROLES = {
-  lead:          { type: 'thinker',    model: 'sonnet', effort: 'medium' },
-  researcher:    { type: 'researcher', model: 'opus',   effort: 'high' },
-  explorer:      { type: 'explorer',   model: 'haiku',  effort: 'low' },
-  'spec-writer': { type: 'thinker',    model: 'opus',   effort: 'high' },
-  reviewer:      { type: 'thinker',    model: 'opus',   effort: 'high' },
-  implementer:   { type: 'coder',      model: 'sonnet', effort: 'medium' },
-  'test-writer': { type: 'coder',      model: 'sonnet', effort: 'medium' },
-  'test-runner': { type: 'coder',      model: 'haiku',  effort: 'low' },
+  lead:          { type: 'loop-thinker',    model: 'sonnet', effort: 'medium' },
+  researcher:    { type: 'loop-researcher', model: 'opus',   effort: 'high' },
+  explorer:      { type: 'explorer',        model: 'haiku',  effort: 'low' },
+  'spec-writer': { type: 'loop-thinker',    model: 'opus',   effort: 'high' },
+  reviewer:      { type: 'loop-thinker',    model: 'opus',   effort: 'high' },
+  implementer:   { type: 'loop-coder',      model: 'sonnet', effort: 'medium' },
+  'test-writer': { type: 'loop-coder',      model: 'sonnet', effort: 'medium' },
+  'test-runner': { type: 'loop-coder',      model: 'haiku',  effort: 'low' },
 }
 
 function resolveArgs(raw) {
@@ -785,7 +785,7 @@ const stop = (outcome, fields) => ({ [STOP]: true, outcome, ...fields })
 async function call(stageName, roleName, facts, schema, phaseTitle) {
   out.agents += 1
   const spec = ROLES[roleName]
-  const type = roleName === 'test-runner' && out.testModes.includes('ui-flow') ? 'frontend-tester' : spec.type
+  const type = roleName === 'test-runner' && out.testModes.includes('ui-flow') ? 'loop-frontend-tester' : spec.type
   const r = await agent(`${roleContract(roleName)}\n\n${facts}`, {
     agentType: `anthill-claude:${type}`, model: spec.model, effort: spec.effort,
     schema, label: `${stageName} ${KEY}`, phase: phaseTitle })
@@ -1049,15 +1049,39 @@ costs (§1.4); roles decide what it may do and what it must return.
 | Type | Tools | Skills | Roles | Start cost |
 |---|---|---|---|---|
 | `explorer` | Read, Glob, Grep, Write, Bash | `anthill-claude:worker-explore` | explorer | 9.1k measured |
-| `thinker` | Read, Glob, Grep, Write, Bash | — | lead, spec-writer, reviewer | ~9k est. |
-| `coder` | Read, Glob, Grep, Edit, Write, Bash, PowerShell | — | implementer, test-writer, test-runner | ~13k est. |
-| `researcher` | Read, Glob, Grep, Write, Bash, WebSearch, WebFetch | — | researcher | ~11k est. |
-| `frontend-tester` (opt-in) | the `coder` tools + the `claude-in-chrome` MCP tools | — | test-runner for the `ui-flow` mode | unmeasured |
+| `loop-thinker` | Read, Glob, Grep, Write, Bash | — | lead, spec-writer, reviewer | ~9k est. |
+| `loop-coder` | Read, Glob, Grep, Edit, Write, Bash, PowerShell | — | implementer, test-writer, test-runner | ~13k est. |
+| `loop-researcher` | Read, Glob, Grep, Write, Bash, WebSearch, WebFetch | — | researcher | ~11k est. |
+| `loop-frontend-tester` (opt-in) | the `loop-coder` tools + the `claude-in-chrome` MCP tools | — | test-runner for the `ui-flow` mode | unmeasured |
 | `sheets` (opt-in) | Read, Write, Bash, PowerShell, the Google Sheets MCP tools | `xlsx` | none in the loop | unmeasured |
 
-- `coder` lists both shells, so one type serves every OS; PowerShell is
+- **Worker types** serve hand-written briefs outside the loop: a main
+  session or supervisor spawns one by
+  `subagent_type: "anthill-claude:<type>"` in place of a general-purpose
+  subagent. Each is its `loop-` counterpart's tools plus `SendMessage`
+  (reporting to the spawner), with the framework's `autonomous` skill
+  preloaded, because a hand-written brief opens with `/autonomous` and the
+  type has no `Skill` tool to invoke it. Their body is the worker frame:
+  "You are a subagent of type `<type>`. The autonomy contract (the
+  `autonomous` skill) is preloaded; a brief whose first line invokes
+  `/autonomous` means follow it. Your prompt carries your task; return
+  only what it asks for." The loop types carry no autonomy contract, so no
+  role contract has to override its commit and claim rules.
+
+| Worker type | Tools | Skills | Fits |
+|---|---|---|---|
+| `coder` | the `loop-coder` tools + SendMessage | `autonomous` | implement, write-tests, run-tests, docs |
+| `thinker` | the `loop-thinker` tools + SendMessage | `autonomous` | investigate, spec, review |
+| `researcher` | the `loop-researcher` tools + SendMessage | `autonomous` | investigate with web sources |
+
+- A type's `description` names the briefs it fits, because the description
+  is what a spawning model selects a type by. Loop types say they are
+  launched by the workflow only and name their worker counterpart.
+- `explorer` serves both the loop and the `explore` skill, which spawns it
+  for codebase discovery.
+- `loop-coder` lists both shells, so one type serves every OS; PowerShell is
   enabled system-wide on the user's machine.
-- `frontend-tester` drives a browser through the Chrome extension's
+- `loop-frontend-tester` drives a browser through the Chrome extension's
   `claude-in-chrome` MCP server, available only in a session started with
   Chrome enabled (`--chrome` or `/chrome`). The loop uses it for the
   test-runner when the item's test modes include `ui-flow` (§4.2).
@@ -1071,14 +1095,14 @@ costs (§1.4); roles decide what it may do and what it must return.
 
 | Role | Type | Model | Effort |
 |---|---|---|---|
-| `lead` | `thinker` | sonnet | medium |
-| `researcher` | `researcher` | opus | high |
+| `lead` | `loop-thinker` | sonnet | medium |
+| `researcher` | `loop-researcher` | opus | high |
 | `explorer` | `explorer` | haiku | low |
-| `spec-writer` | `thinker` | opus | high |
-| `reviewer` | `thinker` | opus | high |
-| `implementer` | `coder` | sonnet | medium |
-| `test-writer` | `coder` | sonnet | medium |
-| `test-runner` | `coder`; `frontend-tester` when the test modes include `ui-flow` | haiku | low |
+| `spec-writer` | `loop-thinker` | opus | high |
+| `reviewer` | `loop-thinker` | opus | high |
+| `implementer` | `loop-coder` | sonnet | medium |
+| `test-writer` | `loop-coder` | sonnet | medium |
+| `test-runner` | `loop-coder`; `loop-frontend-tester` when the test modes include `ui-flow` | haiku | low |
 
 Launch args `models` / `efforts` (F-TL-L05) replace a role's model / effort
 for the run; the table above gives the defaults.
@@ -1087,7 +1111,7 @@ Model tiers: smart = `opus`, mid = `sonnet`, cheap = `haiku`. The script
 holds this table as the `ROLES` constant (§3.12).
 
 A type grants more tools than some of its roles may use (the reviewer's
-`thinker` has Write; the test-runner's `coder` has Edit). The role contract
+`loop-thinker` has Write; the test-runner's `loop-coder` has Edit). The role contract
 states the narrower rule, and the role's inputs never hand it the means for a
 forbidden step (F-TL-F05: the implementer receives no test command).
 
@@ -1960,7 +1984,7 @@ as a follow-up after wave 6, with `dispatch-receive` kept for subagent
 dispatchers until a launcher path exists.
 
 **Q8. Enforcing narrower role rules on a shared type.** The implementer,
-test-writer and test-runner share the `coder` type, so each can technically
+test-writer and test-runner share the `loop-coder` type, so each can technically
 run a test command or edit a file its role forbids; plugin agents ignore
 `hooks` (lean-agents finding D2), so no per-agent hook can stop it. Options:
 (a) the role contract plus the structural absence of test commands in the

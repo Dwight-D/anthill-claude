@@ -6,13 +6,20 @@ import { readFileSync, readdirSync } from 'node:fs'
 const DIR = new URL('../agents/', import.meta.url)
 const BASE = ['Read', 'Glob', 'Grep']
 const CODER = [...BASE, 'Edit', 'Write', 'Bash', 'PowerShell']
+const THINK = [...BASE, 'Write', 'Bash']
+const RESEARCH = [...THINK, 'WebSearch', 'WebFetch']
+const LOOP_FRAME = t => `You are a subagent of type \`${t}\`. Your prompt carries your role contract and your task; follow the contract. Return only what the prompt asks for.`
+const WORKER_FRAME = t => `You are a subagent of type \`${t}\`. The autonomy contract (the \`autonomous\` skill) is preloaded; a brief whose first line invokes \`/autonomous\` means follow it. Your prompt carries your task; return only what it asks for.`
 const EXPECT = {
-  explorer: { tools: [...BASE, 'Write', 'Bash'], skills: ['anthill-claude:worker-explore'] },
-  thinker: { tools: [...BASE, 'Write', 'Bash'], skills: [] },
-  coder: { tools: CODER, skills: [] },
-  researcher: { tools: [...BASE, 'Write', 'Bash', 'WebSearch', 'WebFetch'], skills: [] },
-  'frontend-tester': { tools: [...CODER, 'mcp__claude-in-chrome'], skills: [] },
-  sheets: { tools: ['Read', 'Write', 'Bash', 'PowerShell', 'mcp__claude_ai_Google_Sheets'], skills: ['xlsx'] },
+  explorer: { tools: THINK, skills: ['anthill-claude:worker-explore'], frame: LOOP_FRAME },
+  'loop-thinker': { tools: THINK, skills: [], frame: LOOP_FRAME },
+  'loop-coder': { tools: CODER, skills: [], frame: LOOP_FRAME },
+  'loop-researcher': { tools: RESEARCH, skills: [], frame: LOOP_FRAME },
+  'loop-frontend-tester': { tools: [...CODER, 'mcp__claude-in-chrome'], skills: [], frame: LOOP_FRAME },
+  thinker: { tools: [...THINK, 'SendMessage'], skills: ['autonomous'], frame: WORKER_FRAME },
+  coder: { tools: [...CODER, 'SendMessage'], skills: ['autonomous'], frame: WORKER_FRAME },
+  researcher: { tools: [...RESEARCH, 'SendMessage'], skills: ['autonomous'], frame: WORKER_FRAME },
+  sheets: { tools: ['Read', 'Write', 'Bash', 'PowerShell', 'mcp__claude_ai_Google_Sheets'], skills: ['xlsx'], frame: LOOP_FRAME },
 }
 
 // Minimal frontmatter parser: `key: value` lines and `key:` followed by `  - item` lines.
@@ -33,7 +40,7 @@ function parse(file) {
 }
 const csv = s => String(s).split(',').map(x => x.trim()).filter(Boolean)
 
-test('exactly the six agent types ship', () => {
+test('exactly the nine agent types ship', () => {
   const files = readdirSync(DIR).filter(f => f.endsWith('.md')).map(f => f.replace(/\.md$/, '')).sort()
   assert.deepEqual(files, Object.keys(EXPECT).sort())
 })
@@ -62,13 +69,20 @@ for (const [type, want] of Object.entries(EXPECT)) {
 
   test(`${type}: body is the type frame (F-TL-A02)`, () => {
     const { body } = parse(`${type}.md`)
-    assert.equal(body, `You are a subagent of type \`${type}\`. Your prompt carries your role contract and your task; follow the contract. Return only what the prompt asks for.`)
+    assert.equal(body, want.frame(type))
   })
 }
 
-test('frontend-tester is the coder tools plus the claude-in-chrome MCP server', () => {
-  const coder = csv(parse('coder.md').fm.tools)
-  const ft = csv(parse('frontend-tester.md').fm.tools)
+test('each worker type is its loop type plus SendMessage', () => {
+  for (const t of ['coder', 'thinker', 'researcher']) {
+    const loop = csv(parse(`loop-${t}.md`).fm.tools)
+    assert.deepEqual(csv(parse(`${t}.md`).fm.tools), [...loop, 'SendMessage'], t)
+  }
+})
+
+test('loop-frontend-tester is the loop-coder tools plus the claude-in-chrome MCP server', () => {
+  const coder = csv(parse('loop-coder.md').fm.tools)
+  const ft = csv(parse('loop-frontend-tester.md').fm.tools)
   assert.deepEqual(ft.filter(t => !t.startsWith('mcp__')), coder)
   assert.deepEqual(ft.filter(t => t.startsWith('mcp__')), ['mcp__claude-in-chrome'])
 })

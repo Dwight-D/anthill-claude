@@ -92,7 +92,7 @@ test('build preset: no research, no gates, runs to delivery', async () => {
 test('spec preset: plan, explore, full spec by the spec-writer, then a review stop on spec.md', async () => {
   const { r, stages, calls } = await run(withKey({ preset: 'spec' }), { plan: () => plan({ wroteBriefSpec: false }) })
   assert.deepEqual(stages, ['plan', 'explore', 'spec'])
-  assert.equal(calls[2].opts.agentType, 'anthill-claude:thinker')
+  assert.equal(calls[2].opts.agentType, 'anthill-claude:loop-thinker')
   assert.equal(calls[2].opts.model, 'opus')
   assert.equal(r.outcome, 'review')
   assert.equal(r.stage, 'spec-review')
@@ -144,7 +144,7 @@ test('auto depth: neither requirements nor research -> brief spec written in the
 test('auto depth: a brief spec the plan call failed to write gets one separate lead call', async () => {
   const { stages, calls } = await run(withKey(), { plan: () => plan({ wroteBriefSpec: false }) })
   assert.deepEqual(stages, ['plan', 'explore', 'spec', 'implement'])
-  assert.equal(calls[2].opts.agentType, 'anthill-claude:thinker')
+  assert.equal(calls[2].opts.agentType, 'anthill-claude:loop-thinker')
   assert.equal(calls[2].opts.model, 'sonnet')
 })
 
@@ -175,7 +175,7 @@ test('filled slots skip their stages', async () => {
 test('api slot filled on the trivial path: no implement; a deliver-only implementer call delivers (F-TL-D05)', async () => {
   const { r, calls, stages } = await run(withKey(), { plan: () => plan({ slots: { context: true, spec: true, api: true } }) })
   assert.deepEqual(stages, ['plan', 'deliver'])
-  assert.equal(calls[1].opts.agentType, 'anthill-claude:coder')
+  assert.equal(calls[1].opts.agentType, 'anthill-claude:loop-coder')
   assert.ok(calls[1].prompt.includes('MODE: deliver-only'))
   assert.equal(r.outcome, 'delivered')
   assert.equal(r.deliveredBy, 'implementer')
@@ -331,7 +331,7 @@ test('product-bug: the implementer fixes (no delivery, no test commands), the ru
   assert.ok(fix.prompt.includes('FIX ROUND 1'))
   assert.ok(fix.prompt.includes('DELIVER: no'))
   assert.ok(!fix.prompt.includes('RUN-CMD-XYZ'), 'F-TL-F05')
-  assert.equal(fix.opts.agentType, 'anthill-claude:coder')
+  assert.equal(fix.opts.agentType, 'anthill-claude:loop-coder')
   assert.equal(r.fixRounds, 1)
   assert.equal(r.outcome, 'delivered')
   assert.equal(r.deliveredBy, 'test-runner')
@@ -551,16 +551,16 @@ test('every call carries its role type, model, effort, a schema and a label endi
     ...failThenPass,
   })
   const want = {
-    plan: ['thinker', 'sonnet', 'medium'],
-    research: ['researcher', 'opus', 'high'],
+    plan: ['loop-thinker', 'sonnet', 'medium'],
+    research: ['loop-researcher', 'opus', 'high'],
     explore: ['explorer', 'haiku', 'low'],
-    spec: ['thinker', 'opus', 'high'],
-    'review-research': ['thinker', 'opus', 'high'],
-    'review-spec': ['thinker', 'opus', 'high'],
-    implement: ['coder', 'sonnet', 'medium'],
-    'write-tests': ['coder', 'sonnet', 'medium'],
-    'run-tests': ['coder', 'haiku', 'low'],
-    classify: ['thinker', 'sonnet', 'medium'],
+    spec: ['loop-thinker', 'opus', 'high'],
+    'review-research': ['loop-thinker', 'opus', 'high'],
+    'review-spec': ['loop-thinker', 'opus', 'high'],
+    implement: ['loop-coder', 'sonnet', 'medium'],
+    'write-tests': ['loop-coder', 'sonnet', 'medium'],
+    'run-tests': ['loop-coder', 'haiku', 'low'],
+    classify: ['loop-thinker', 'sonnet', 'medium'],
   }
   const seen = new Set()
   for (const c of calls) {
@@ -576,14 +576,14 @@ test('every call carries its role type, model, effort, a schema and a label endi
   for (const s of Object.keys(want)) assert.ok(seen.has(s), `exercised ${s}`)
 })
 
-test('a ui-flow item runs the test-runner on frontend-tester; other tested modes use coder', async () => {
+test('a ui-flow item runs the test-runner on loop-frontend-tester; other tested modes use loop-coder', async () => {
   let x = await run(withKey(), { plan: () => plan({ testModes: ['ui-flow'] }) })
-  assert.equal(x.calls.find(c => c.stage === 'run-tests').opts.agentType, 'anthill-claude:frontend-tester')
-  assert.equal(x.calls.find(c => c.stage === 'implement').opts.agentType, 'anthill-claude:coder')
+  assert.equal(x.calls.find(c => c.stage === 'run-tests').opts.agentType, 'anthill-claude:loop-frontend-tester')
+  assert.equal(x.calls.find(c => c.stage === 'implement').opts.agentType, 'anthill-claude:loop-coder')
   x = await run(withKey(), { plan: () => plan({ testModes: ['unit', 'ui-flow'] }) })
-  assert.equal(x.calls.find(c => c.stage === 'run-tests').opts.agentType, 'anthill-claude:frontend-tester')
+  assert.equal(x.calls.find(c => c.stage === 'run-tests').opts.agentType, 'anthill-claude:loop-frontend-tester')
   x = await run(withKey(), { plan: () => plan({ testModes: ['http'] }) })
-  assert.equal(x.calls.find(c => c.stage === 'run-tests').opts.agentType, 'anthill-claude:coder')
+  assert.equal(x.calls.find(c => c.stage === 'run-tests').opts.agentType, 'anthill-claude:loop-coder')
 })
 
 test('every agentType the workflow uses is a shipped agent file', async () => {

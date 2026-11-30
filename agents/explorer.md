@@ -1,6 +1,6 @@
 ---
 name: explorer
-description: Task-loop explore agent type. Searches the codebase under the worker-explore contract and writes the fact report to the path the prompt names. Launched by the task-loop workflow, never by hand.
+description: Lean haiku explorer that searches the codebase and returns a facts-only report under the preloaded worker-explore contract. Use it instead of Explore or general-purpose for codebase discovery - the explore skill spawns it. Read-only apart from the one report file a REPORT TO line in the brief names.
 model: haiku
 effort: low
 tools: Read, Glob, Grep, Write, Bash

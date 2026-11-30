@@ -90,14 +90,14 @@ const PRESETS = {
 const TESTED = ['unit', 'http', 'unity-play', 'ui-flow']
 const MAX_FIX_ROUNDS = 2
 const ROLES = {
-  lead:          { type: 'thinker',    model: 'sonnet', effort: 'medium' },
-  researcher:    { type: 'researcher', model: 'opus',   effort: 'high' },
-  explorer:      { type: 'explorer',   model: 'haiku',  effort: 'low' },
-  'spec-writer': { type: 'thinker',    model: 'opus',   effort: 'high' },
-  reviewer:      { type: 'thinker',    model: 'opus',   effort: 'high' },
-  implementer:   { type: 'coder',      model: 'sonnet', effort: 'medium' },
-  'test-writer': { type: 'coder',      model: 'sonnet', effort: 'medium' },
-  'test-runner': { type: 'coder',      model: 'haiku',  effort: 'low' },
+  lead:          { type: 'loop-thinker',    model: 'sonnet', effort: 'medium' },
+  researcher:    { type: 'loop-researcher', model: 'opus',   effort: 'high' },
+  explorer:      { type: 'explorer',        model: 'haiku',  effort: 'low' },
+  'spec-writer': { type: 'loop-thinker',    model: 'opus',   effort: 'high' },
+  reviewer:      { type: 'loop-thinker',    model: 'opus',   effort: 'high' },
+  implementer:   { type: 'loop-coder',      model: 'sonnet', effort: 'medium' },
+  'test-writer': { type: 'loop-coder',      model: 'sonnet', effort: 'medium' },
+  'test-runner': { type: 'loop-coder',      model: 'haiku',  effort: 'low' },
 }
 
 function resolveArgs(raw) {
@@ -159,7 +159,7 @@ function recordChecks(r, by) {
 async function call(stageName, roleName, facts, schema, phaseTitle) {
   out.agents += 1
   const spec = a.roles[roleName]
-  const type = roleName === 'test-runner' && out.testModes.includes('ui-flow') ? 'frontend-tester' : spec.type
+  const type = roleName === 'test-runner' && out.testModes.includes('ui-flow') ? 'loop-frontend-tester' : spec.type
   const r = await agent(`${roleContract(roleName)}\n\n${facts}`, {
     agentType: `anthill-claude:${type}`, model: spec.model, effort: spec.effort,
     schema, label: `${stageName} ${KEY}`, phase: phaseTitle })

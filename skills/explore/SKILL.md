@@ -11,16 +11,17 @@ context first.
 
 ## Spawn
 
-Call the Agent tool with `subagent_type: "Explore"` and `model: "haiku"`.
-The brief is the only context the explorer has. Write it self-contained:
+Call the Agent tool with `subagent_type: "anthill-claude:explorer"`. The
+type runs on haiku and has the `worker-explore` contract preloaded (facts
+only, no recommendations, compact report, the numbered sections), so the
+brief does not restate it. The brief is the only context the explorer has.
+Write it self-contained:
 
 1. The repo root and the stack in one line (see the project `CLAUDE.md`).
 2. The task in one or two sentences, plus the backlog item or spec path if
    one exists (read it yourself first so the brief is accurate).
-3. The first line of the brief invokes the worker skill: `Invoke the
-   worker-explore skill first.` If the explorer cannot invoke skills,
-   paste the rules below into the brief instead (facts only, no
-   recommendations, compact report, the numbered sections).
+3. Optionally a line `REPORT TO <path>` when the report must land in a
+   file as well as come back in the result.
 4. A numbered list of what to find, tailored to the task. Typical entries:
    - the entry points and server-authoritative paths (Commands, RPCs)
    - the data model (ScriptableObjects, catalogs, ids, enums)
