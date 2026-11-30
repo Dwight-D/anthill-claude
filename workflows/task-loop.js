@@ -59,7 +59,7 @@ const REVIEW = { type: 'object', required: ['verdict', 'findings', 'summary'],
     escalation: ESCALATION } }
 
 const IMPLEMENT = { type: 'object', required: ['status', 'reason', 'summary', 'buildGate', 'commits', 'delivery', 'branch'],
-  properties: { status: { enum: ['done', 'blocked', 'escalate'] }, reason: STR, summary: STR,
+  properties: { status: { enum: ['done', 'blocked', 'escalate', 'misrouted'] }, reason: STR, summary: STR,
     branch: STR, buildGate: GATE, commits: { type: 'array', items: STR }, escalation: ESCALATION,
     delivery: DELIVERY, followups: { type: 'array', items: STR },
     acceptanceChecks: { type: 'array', items: CHECK } } }
@@ -126,7 +126,11 @@ function resolveArgs(raw) {
       roles[role][field] = v
     }
   }
-  return { key: r.key, preset, until, gates, specDepth, research: p.research, roles }
+  const startAt = r.startAt === undefined || r.startAt === null ? '' : r.startAt
+  if (startAt !== '' && !['implement', 'write-tests', 'run-tests'].includes(startAt)) return { error: `startAt ${typeof startAt === 'string' ? startAt : JSON.stringify(startAt)}` }
+  if (startAt === 'implement' && !['implement', 'end'].includes(until)) return { error: `startAt implement is beyond until ${until}` }
+  if ((startAt === 'write-tests' || startAt === 'run-tests') && until !== 'end') return { error: `startAt ${startAt} is beyond until ${until}` }
+  return { key: r.key, preset, until, gates, specDepth, research: p.research, roles, startAt }
 }
 
 // Spec depth for an empty spec slot (F-TL-P02).
@@ -143,6 +147,7 @@ const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, 
               workDir: `.anthill/backlog/work/${KEY}`,
               models: Object.fromEntries(Object.entries(a.roles).map(([k, v]) => [k, v.model])) }
 const classifications = []
+const misroutes = []
 let lastReport = null
 const handle = () => `task-loop:${KEY}`
 const dir = () => `.anthill/backlog/work/${KEY}`
@@ -168,9 +173,13 @@ async function call(stageName, roleName, facts, schema, phaseTitle) {
 }
 
 // One working stage. Throws a stop on null / blocked / escalate.
-async function run(stageName, roleName, prompt, schema, phaseTitle) {
+async function run(stageName, roleName, prompt, schema, phaseTitle, allowMisrouted = false) {
   const r = await call(stageName, roleName, prompt, schema, phaseTitle)
   if (!r) throw stop('blocked', { reason: `${stageName}: agent died` })
+  if (r.status === 'misrouted') {
+    if (roleName === 'implementer' && allowMisrouted) return r
+    throw stop('blocked', { reason: `${stageName}: misrouted outside a fix round` })
+  }
   if (roleName === 'implementer' && out.path === 'trivial') recordChecks(r, 'implementer')
   if (r.status === 'blocked') throw stop('blocked', { reason: `${stageName}: ${r.reason}` })
   if (r.status === 'escalate') throw stop('escalate', { escalation: r.escalation, reason: `${stageName}: ${r.reason}` })
@@ -230,10 +239,19 @@ try {
   out.testModes = plan.testModes
   const tested = plan.testModes.some(m => TESTED.includes(m))
   out.path = tested ? 'tested' : 'trivial'
+  const jump = a.startAt
+  if (jump) {
+    if ((jump === 'write-tests' || jump === 'run-tests') && !tested)
+      throw stop('blocked', { reason: `bad args: startAt ${jump} needs a tested path` })
+    const need = jump === 'implement' ? ['spec'] : jump === 'write-tests' ? ['spec', 'api'] : ['api', 'tests']
+    const missing = need.filter(n => !s[n]).map(n => n === 'spec' ? 'spec.md' : n === 'api' ? 'api.md' : 'tests.md')
+    if (missing.length) throw stop('blocked', { reason: `bad args: startAt ${jump} needs ${missing.join(', ')}` })
+  }
   let ranSpec = false, specRole = 'spec-writer'
   if (!s.spec && plan.wroteBriefSpec) { s.spec = true; ranSpec = true; specRole = 'lead' }
 
   // ---- research ----
+  if (!jump) {
   const wantResearch = a.research === 'always' || (a.research === 'lead' && plan.needsResearch)
   let ranResearch = false
   if (wantResearch && !s.research) {
@@ -261,10 +279,12 @@ try {
   }
   await gate('spec', specRole, ranSpec, recorded)
   if (a.until === 'spec') throw stop('review', { stage: 'spec-review', reviewFile: `${dir()}/spec.md` })
+  }
 
   // ---- implement (delivers on the trivial path) ----
   const implDelivers = !tested && a.until === 'end'
-  if (!s.api) {
+  if (jump !== 'write-tests' && jump !== 'run-tests') {
+  if (!s.api || jump === 'implement') {
     phase('Implement')
     const impl = await run('implement', 'implementer', implementPrompt(null, implDelivers), IMPLEMENT, 'Implement')
     out.evidence.build = { by: 'implementer', ...impl.buildGate }
@@ -272,6 +292,7 @@ try {
     if (implDelivers) return delivered(impl, 'implementer')
   }
   if (a.until === 'implement') throw stop('review', { stage: 'implement', reviewFile: `${dir()}/api.md` })
+  }
   if (!tested) {                                            // api filled by an earlier launch (F-TL-D05)
     phase('Deliver')
     const d = await run('deliver', 'implementer', deliverOnlyPrompt('implementer'), IMPLEMENT, 'Deliver')
@@ -281,16 +302,16 @@ try {
 
   // ---- tests (the runner delivers on pass) ----
   phase('Test')
-  if (!s.tests) {
+  if (jump !== 'run-tests' && (!s.tests || jump === 'write-tests')) {
     const wt = await run('write-tests', 'test-writer', writeTestsPrompt(null), WRITE_TESTS, 'Test')
     out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
     s.tests = true
   }
-  if (s.testReport && plan.testReportResult === 'pass') {    // passed in an earlier launch (F-TL-D05)
+  if (!jump && s.testReport && plan.testReportResult === 'pass') {    // passed in an earlier launch (F-TL-D05)
     phase('Deliver')
     return delivered(await runTests('deliver-only'), 'test-runner')
   }
-  const fromDisk = s.testReport && (plan.testReportResult === 'fail' || plan.testReportResult === 'error')
+  const fromDisk = !jump && s.testReport && (plan.testReportResult === 'fail' || plan.testReportResult === 'error')
   let report = fromDisk ? { result: plan.testReportResult, fromDisk: true } : await runTests('on-pass')
   while (report.result !== 'pass') {
     if (out.fixRounds >= MAX_FIX_ROUNDS)
@@ -303,8 +324,16 @@ try {
     if (c.cause === 'unclear') throw stop('escalate', { reason: 'test failure cause unclear', escalation: classifyEscalation(c) })
     out.fixRounds += 1
     if (c.cause === 'product-bug') {
-      const impl = await run('implement', 'implementer', implementPrompt(c, false), IMPLEMENT, 'Test')
-      out.evidence.build = { by: 'implementer', ...impl.buildGate }
+      const impl = await run('implement', 'implementer', implementPrompt(c, false), IMPLEMENT, 'Test', true)
+      if (impl.status === 'misrouted') {
+        misroutes.push({ reason: impl.reason, classification: c })
+        if (misroutes.length > 1)
+          throw stop('escalate', { reason: 'implement: misrouted twice', escalation: misrouteEscalation() })
+        const wt = await run('write-tests', 'test-writer', writeTestsPrompt(c, impl.reason), WRITE_TESTS, 'Test')
+        out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
+      } else {
+        out.evidence.build = { by: 'implementer', ...impl.buildGate }
+      }
     } else {
       const wt = await run('write-tests', 'test-writer', writeTestsPrompt(c), WRITE_TESTS, 'Test')
       out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
@@ -346,7 +375,8 @@ function planPrompt(args) {
     `HANDLE: ${handle()}`,
     `WORK DIRECTORY: ${dir()}`,
     `STAGE: plan`,
-    `RESOLVED ARGUMENTS: preset=${args.preset} until=${args.until} specDepth=${args.specDepth} research=${args.research} gates.research=${args.gates.research} gates.spec=${args.gates.spec}`,
+    `RESOLVED ARGUMENTS: preset=${args.preset} until=${args.until} specDepth=${args.specDepth} research=${args.research} gates.research=${args.gates.research} gates.spec=${args.gates.spec} startAt=${args.startAt || 'none'}`,
+    `When startAt is not none, write no brief spec (wroteBriefSpec false).`,
     `Spec depth rule for an empty spec slot: specDepth auto -> full when the requirements or research slot is filled, else brief; specDepth full or brief forces that depth. Write the brief spec only when the spec slot is empty, the depth resolves to brief and until is not research.`,
     `Follow your plan contract in order: work --init --json, claim, stage plan, copy the slot state, read the item and instructions and bindings, classify the test modes, then the brief spec.`,
   ].join('\n')
@@ -389,9 +419,13 @@ function deliverOnlyPrompt(role) {
   ])
 }
 
-function writeTestsPrompt(c) {
+function writeTestsPrompt(c, misroutedReason) {
   const lines = []
-  if (c) lines.push(
+  if (c && misroutedReason) lines.push(
+    `FIX ROUND ${out.fixRounds}: the implementer returned misrouted: ${misroutedReason}. The fix is a test edit.`,
+    `Lead's instructions: ${c.instructions}`,
+    `Edit only the test files listed in ${dir()}/tests.md.`)
+  else if (c) lines.push(
     `FIX ROUND ${out.fixRounds}: the lead classified the last test report as a test bug.`,
     `Lead's instructions: ${c.instructions}`,
     `Edit only the test files listed in ${dir()}/tests.md.`)
@@ -410,6 +444,7 @@ function classifyPrompt() {
   return facts('run-tests', [
     `TASK: classify the failing test report in ${dir()}/test-report.md.`,
     `Fix rounds so far: ${out.fixRounds} of ${MAX_FIX_ROUNDS}.`,
+    `Also read ${dir()}/instructions.md when its slot is filled.`,
   ], true)
 }
 
@@ -435,6 +470,19 @@ function fixLoopEscalation(report) {
       { option: 'Block the item and hand it to a person', tradeoff: 'stops automated progress' },
     ],
     recommendation: 'Read the report, then relaunch with corrected instructions.',
+  }
+}
+
+function misrouteEscalation() {
+  return {
+    question: `The implementer returned misrouted twice on ${KEY}. Who should fix the failing tests?`,
+    context: `Misroute reasons: ${misroutes.map(m => m.reason).join(' | ')}. Classifications: ${classifications.map(c => `${c.cause} (${c.rationale})`).join(' | ') || 'none'}. Report: ${dir()}/test-report.md.`,
+    options: [
+      { option: 'Relaunch with startAt: write-tests after the controller writes the test fix routing into instructions.md', tradeoff: 'costs one launch' },
+      { option: 'Relaunch with startAt: implement after the controller removes the test-editing requirement', tradeoff: 'the implementer may not satisfy the spec' },
+      { option: 'Block the item for a person', tradeoff: 'stops automated progress' },
+    ],
+    recommendation: 'Relaunch with startAt: write-tests after writing the test fix routing into instructions.md.',
   }
 }
 
@@ -467,9 +515,9 @@ PLAN (your prompt's STAGE is plan), in this order:
 3. \`anthill backlog stage <KEY> plan --by task-loop:<KEY>\`, only when the recorded stage is empty or plan. A recorded research-review, spec-review or other stage stays in place.
 4. Copy each slots.<name>.filled boolean and the test-report result from the JSON into the schema. Copy, never infer.
 5. Read the item (\`anthill backlog show <KEY>\`), instructions.md when filled, and .anthill/task-loop/bindings.md. Classify the test modes into a non-empty set: none = no verify or none; build = only a compile or build check; manual = a human look only; unit, http, unity-play, ui-flow = tested modes. List in missingRecipes each tested mode that bindings has no recipe for. Set needsResearch when the item states open questions that no slot answers.
-6. Brief spec: when the spec slot is empty, the depth resolves to brief and until is not research, run \`anthill backlog stage <KEY> spec --by task-loop:<KEY>\` and write spec.md at depth brief from the item and instructions.md: first line \`# Spec — <KEY>\`, then \`Depth: brief\`, then the headings Goal, Design (approach hints, 1-10 lines), Files (each with one line of intent), Tests (the tests that cover the change and their mode, or "none (trivial path: <reason>)"), Acceptance, How to verify (build gate command; test recipe names from bindings). 10 to 30 lines in total. Name per change the implementation files, the tests and whether it is on the trivial path. Never give the implementer a "run these tests" done check. Set wroteBriefSpec true; otherwise false.
+6. Brief spec: skip this step when RESOLVED ARGUMENTS names a startAt (wroteBriefSpec false). Otherwise, when the spec slot is empty, the depth resolves to brief and until is not research, run \`anthill backlog stage <KEY> spec --by task-loop:<KEY>\` and write spec.md at depth brief from the item and instructions.md: first line \`# Spec — <KEY>\`, then \`Depth: brief\`, then the headings Goal, Design (approach hints, 1-10 lines), Files (each with one line of intent), Tests (the tests that cover the change and their mode, or "none (trivial path: <reason>)"), Acceptance, How to verify (build gate command; test recipe names from bindings). 10 to 30 lines in total. Name per change the implementation files, the tests and whether it is on the trivial path. Never give the implementer a "run these tests" done check. Set wroteBriefSpec true; otherwise false.
 SPEC (a separate brief-spec call, STAGE spec): the same brief spec instructions, plus read context.md.
-CLASSIFY (your prompt says TASK: classify): read test-report.md, spec.md, api.md, tests.md and the test files tests.md names. Return the cause (product-bug: the implementation contradicts the spec or acceptance; test-bug: a test contradicts the spec, api.md or acceptance; environment: the run could not execute; unclear) and instructions for the fixing role, stated as what is wrong against the spec, not as code. A failing test that tests.md does not list is outside the run: classify it environment when it also fails without the run's changes (flaky or already broken), otherwise product-bug; never route it to the test-writer. A failing acceptance check is never a test-bug: classify it product-bug, environment (it could not execute) or unclear.
+CLASSIFY (your prompt says TASK: classify): read test-report.md, spec.md, api.md, tests.md, instructions.md (when filled) and the test files tests.md names. Return the cause (product-bug: the implementation contradicts the spec or acceptance; test-bug: a test contradicts the spec, api.md or acceptance; environment: the run could not execute; unclear) and instructions for the fixing role, stated as what is wrong against the spec, not as code. Precedence, highest first. 1. Evidence rules: a failing test that tests.md does not list is outside the run: classify it environment when it also fails without the run's changes (flaky or already broken), otherwise product-bug; never route it to the test-writer. A failing acceptance check is never a test-bug: classify it product-bug, environment (it could not execute) or unclear. A run that could not execute is environment. 2. Controller routing: a line in instructions.md naming the fixing role for a failure (for example "the test-writer fixes", "the implementer fixes") decides test-bug (test-writer) or product-bug (implementer) for a failing test that tests.md lists. A routing never overrides environment. A routing that names a role rule 1 forbids (the test-writer for an acceptance check or an unlisted test) makes the cause unclear. 3. Arrange rule: a failing test whose own setup (Arrange) prevents the behaviour under test is a test-bug. 4. The product-bug and test-bug definitions above.
 Allowed evidence: CLI output you relay.
 Must not: edit code or tests, write any file but spec.md at depth brief, run builds or tests, deliver.`,
     researcher: `ROLE: researcher. You answer the item's open questions.
@@ -486,7 +534,7 @@ Must not: edit code; decide questions requirements.md leaves open (escalate inst
 Read the gated file, the item, requirements.md and instructions.md. Check completeness against the item's acceptance, internal consistency, claims about code (spot-check the file:line references) and, for a spec, that it names per change the implementation files, the tests and the path, and gives the implementer no "run these tests" done check. Return pass; revise with concrete findings (issue and fix); or escalate when the output rests on an undecided product question. You run no stage command.
 Must not: create, edit or delete any file.`,
     implementer: `ROLE: implementer. You make the change, and deliver on the trivial path.
-Read spec.md and context.md (and, in a fix round, the lead's instructions and the failure observations in your prompt). Before any change record the base branch (\`git branch --show-current\`). Read "Branch and commit policy" in .anthill/task-loop/bindings.md and follow it verbatim (when it names a work branch, create and check it out unless already checked out); confirm the branch with \`git branch --show-current\`. Implement. Run the build gate from .anthill/task-loop/bindings.md until it passes. Commit path-scoped with the key in the message, per the branch policy in bindings. Return in \`branch\` the branch your commits landed on. When the policy named a work branch, check the recorded base branch back out before returning, including when you return blocked or escalate after the work branch exists; when the policy commits on the base branch, do not switch. Write api.md last: \`# API — <KEY>\`, ## Summary (one paragraph), ## Interfaces (per public symbol, endpoint or command: exact signature, behaviour, errors), ## Edge cases, ## Files changed (paths, one line each), ## Commits (hashes, one per line), ## Build gate (command, exit code, last lines of output).
+Read spec.md and context.md when filled (and, in a fix round, the lead's instructions and the failure observations in your prompt). Before any change record the base branch (\`git branch --show-current\`). Read "Branch and commit policy" in .anthill/task-loop/bindings.md and follow it verbatim (when it names a work branch, create and check it out unless already checked out); confirm the branch with \`git branch --show-current\`. Implement. Run the build gate from .anthill/task-loop/bindings.md until it passes. Commit path-scoped with the key in the message, per the branch policy in bindings. Return in \`branch\` the branch your commits landed on. When the policy named a work branch, check the recorded base branch back out before returning, including when you return blocked, escalate or misrouted after the work branch exists; when the policy commits on the base branch, do not switch. In a fix round, when the lead's instructions require creating, editing or deleting a test file or fixture, make no change and return status \`misrouted\` with a reason naming the test and why the fix belongs to the test-writer; buildGate {command:'', exitCode:0}, commits [], delivery {ran:false, exitCode:0}, branch = current branch; write no api.md. Write api.md last: \`# API — <KEY>\`, ## Summary (one paragraph), ## Interfaces (per public symbol, endpoint or command: exact signature, behaviour, errors), ## Edge cases, ## Files changed (paths, one line each), ## Commits (hashes, one per line), ## Build gate (command, exit code, last lines of output).
 DELIVER: yes (trivial path only): deliver. After the build gate passes and the commits, and before writing api.md, run the acceptance checks: read the item's ## Acceptance (\`anthill backlog show <KEY>\`), identify every evidence command or check it names (a named check without a literal command becomes the command that performs it), run each, and report each in acceptanceChecks (check = the acceptance wording, command, exitCode, passed, tail = last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). A failing check is fixed against the spec and re-run, like the build gate. A check that still fails or cannot run: return blocked with reason "acceptance check failed: <check>: <command> (exit <code>)", write no api.md, do not deliver. A check that is a test suite, test recipe or test runner is not yours: return blocked with reason "acceptance check is a test on the trivial path: <check>". All checks pass, or none named: write api.md, then evidence.md with \`# Evidence — <KEY>\`, \`Path: trivial\`, then ## Build gate (implementer, api.md) and ## Commits, both copied verbatim from api.md, and ## Acceptance checks (one entry per check: check, command, exit code, last lines; or the line "none named"); add no other claim. Then run \`anthill backlog stage <KEY> deliver --by task-loop:<KEY>\` and \`anthill backlog deliver <KEY> --by task-loop:<KEY> --evidence "<path>: <one line: build exit, acceptance checks passed/total>" --evidence-file <work directory>/evidence.md\`, and report the deliver exit code in delivery.
 With DELIVER: no, run no acceptance check.
 Always return delivery: { ran: true, exitCode: <deliver exit> } when you delivered; { ran: false, exitCode: 0 } when you did not deliver; { ran: true, exitCode: <nonzero>, detail } when the deliver command failed.

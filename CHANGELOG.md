@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- task-loop (ANT-28): the classifier reads `instructions.md`; a controller routing there decides the fixing role for a listed test (evidence rules and `environment` win) and the Arrange rule makes a test whose own setup prevents the behaviour a `test-bug`. The implementer may return `misrouted` in a fix round when the fix is a test edit: the round goes to the test-writer once per run, a second `misrouted` escalates, elsewhere it blocks. New launch argument `startAt` (`implement`, `write-tests`, `run-tests`) jumps the loop after plan; empty required slots block with `bad args`.
 - task-loop: the implementer, test-writer and test-runner contracts name no branch; they read "Branch and commit policy" in the project's bindings and follow it verbatim. A role that switched to a work branch checks the base branch it started on back out before returning (also on blocked/escalate); `branch` reports where the commits landed.
 
 ## 0.10.0

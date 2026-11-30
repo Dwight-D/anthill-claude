@@ -382,6 +382,7 @@ the item's Acceptance names no check.
   specDepth: 'auto',             // optional override: auto | full | brief
   models:  { 'spec-writer': 'fable' },   // optional: role -> model, per run
   efforts: { implementer: 'high' },      // optional: role -> low | medium | high | xhigh | max
+  startAt: 'run-tests',            // optional: implement | write-tests | run-tests; default none
 }
 ```
 
@@ -395,6 +396,27 @@ the item's Acceptance names no check.
   `models: { 'spec-writer': 'sonnet' }` (spec with sonnet);
   `specDepth: 'brief', models: { implementer: 'opus' }` (brief spec, opus
   implementer).
+
+
+- **F-TL-L06** `startAt` (`implement`, `write-tests` or `run-tests`; absent
+  or empty means none) makes the loop jump to that stage after `plan`.
+  Plan still claims, stages `plan`, copies the slots and classifies the test
+  modes, and writes no brief spec. Research, explore, spec and both gates
+  do not run. The target stage always runs fresh, even when its slot is
+  filled, and the stored test report is ignored; later stages follow the
+  normal flow (§3.3). Rejections:
+  - an unknown or non-string value ends the run at once, before any agent,
+    with `reason: "bad args: startAt <value>"`;
+  - `startAt: implement` needs `until` `implement` or `end`; `write-tests`
+    and `run-tests` need `until: end`; otherwise the run ends at once with
+    `reason: "bad args: startAt <value> is beyond until <until>"`;
+  - after plan, `write-tests` and `run-tests` on a trivial path block with
+    `bad args: startAt <value> needs a tested path`;
+  - after plan, an empty required slot blocks with
+    `bad args: startAt <value> needs <files>` naming each empty file:
+    `implement` needs `spec.md`; `write-tests` needs `spec.md`, `api.md`;
+    `run-tests` needs `api.md`, `tests.md`. These blocks keep the claim
+    held and carry the `block` command in `controllerCommands`.
 
 - **F-TL-L03** Arguments are resolved as: preset defaults (§3.2), then each
   explicitly given field overrides. An unknown preset, field value or a
@@ -511,6 +533,29 @@ its reviser on `revise` is the lead.
   lead's instructions, rewrites `api.md`; `test-bug` → the test writer runs
   with the report, rewrites `tests.md`; then the runner runs again,
   rewrites `test-report.md` and, on `Result: pass`, delivers.
+- **F-TL-F07** Classification precedence, highest first: (1) the evidence
+  rules (F-TL-F01, F-TL-F06: an unlisted failing test is outside the run, a
+  failing acceptance check is never `test-bug`, a run that could not
+  execute is `environment`); (2) controller routing: a line in
+  `instructions.md` naming the fixing role for a failure decides `test-bug`
+  (test-writer) or `product-bug` (implementer) for a failing test that
+  `tests.md` lists, never overrides `environment`, and a routing naming a
+  role rule 1 forbids makes the cause `unclear`; (3) the Arrange rule: a
+  failing test whose own setup (Arrange) prevents the behaviour under test
+  is a `test-bug`; (4) the `product-bug` / `test-bug` definitions. The
+  classifier reads `instructions.md` when its slot is filled.
+- **F-TL-F08** In a fix round the implementer returns `status: misrouted`
+  when the lead's instructions require creating, editing or deleting a test
+  file or fixture; it changes nothing and returns `reason` (the test and why
+  the fix belongs to the test-writer), `buildGate {command:'', exitCode:0}`,
+  `commits: []`, `delivery {ran:false, exitCode:0}` and `branch` (the
+  branch checked out). The same fix round then runs the test-writer with the
+  misrouted reason and the lead's instructions (no second round increment),
+  then the runner. This happens at most once per run; a second `misrouted`
+  return ends the run with `outcome: escalate`, `reason: "implement:
+  misrouted twice"`, and an escalation asking who fixes the failing tests
+  (options: relaunch with `startAt: write-tests`, relaunch with `startAt:
+  implement`, block for a person; recommendation: the first).
 - **F-TL-F03** At most 2 fix rounds per launch. A third failing report ends
   the run with `outcome: escalate`, carrying the last report and both
   classifications.
@@ -534,6 +579,11 @@ its reviser on `revise` is the lead.
   cannot proceed (missing input, build gate cannot pass, territory conflict).
   An agent that returns `null` (died) is a hard stop with reason
   `<stage> agent died`.
+- **F-TL-H05** A `misrouted` return outside a fix round (the first
+  implement stage, the deliver-only stage, the trivial-path implement) ends
+  the run with `outcome: blocked`, `reason: "<stage>: misrouted outside a
+  fix round"`; its commits, branch, followups and acceptance checks are not
+  recorded.
 - **F-TL-H02** A stage agent returns `status: escalate` with an escalation
   body when it meets a decision beyond its authority (an open design choice,
   a contradiction between item and spec).
@@ -650,7 +700,7 @@ const REVIEW = { type: 'object', required: ['verdict', 'findings', 'summary'],
     escalation: ESCALATION } }
 
 const IMPLEMENT = { type: 'object', required: ['status', 'reason', 'summary', 'buildGate', 'commits', 'delivery'],
-  properties: { status: { enum: ['done', 'blocked', 'escalate'] }, reason: STR, summary: STR,
+  properties: { status: { enum: ['done', 'blocked', 'escalate', 'misrouted'] }, reason: STR, summary: STR,
     buildGate: GATE, commits: { type: 'array', items: STR }, escalation: ESCALATION,
     delivery: DELIVERY, followups: { type: 'array', items: STR },
     acceptanceChecks: { type: 'array', items: CHECK } } }   // present when delivering
@@ -987,6 +1037,8 @@ Notes on the script:
 
 The plan prompt instructs, in order:
 
+0. When `startAt` is set, step 6 (brief spec) is skipped and
+   `wroteBriefSpec` is false; the plan prompt carries `startAt=<value|none>`.
 1. `anthill backlog work <KEY> --init --json` — creates the work directory,
    prints item status, stage, claimant, `verify` and slot state. Report the
    claimant as `claimedByBefore` and the stage as read, before any write.
