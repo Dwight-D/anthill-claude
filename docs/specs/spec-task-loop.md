@@ -5,6 +5,7 @@
 **Plugin version:** 0.7.0 (wave 1), 0.8.0 (wave 5)
 **Backlog item:** ANT-11 (GitHub `Dwight-D/anthill#8`)
 **Status:** Specified 2026-11-29. Wave 1 released (plugin 0.7.0), verification pending; waves 2–6 not implemented.
+**Route spec:** `docs/specs/spec-item-plan.md` (plan fields on the item, preflight, plan stage, resume rules); this document states the loop that obeys it.
 **Design record:** `.anthill/supervisor/scratchpad/2026-11-29-task-loop-design.md` in the Anthill parent installation (findings F1–F11, decisions D1–D5, probes P1–P4).
 
 The task loop carries ONE backlog item from its starting point to delivery.
@@ -37,17 +38,20 @@ changelogs cite them.
 | **work directory** | `.anthill/backlog/work/<KEY>/` — the item's per-run durable state: one file per slot, plus history. Untracked runtime state (§2.1). |
 | **slot** | A named stage output in the work directory (`research`, `requirements`, `instructions`, `context`, `spec`, `api`, `tests`, `test-report`). A slot is **filled** when its file exists and is non-empty, or when an attachment pointer names an existing file. A filled slot means its stage is done; the loop runs only stages whose slot is empty. |
 | **attachment** | A slot filled by pointing at an existing document instead of a copy (`anthill backlog attach`), stored as a pointer file `<slot>.attach`. |
-| **stage** | One step of the loop: `plan`, `research`, `explore`, `spec`, `implement`, `write-tests`, `run-tests`, `deliver`. Each stage is run by one agent call; two stages share a call where §1.4 says so (plan with a brief spec; delivery with the last working stage). The item's current stage is the `stage` frontmatter field (§5.1). |
-| **role** | The fixed contract an agent works under: `lead`, `researcher`, `explorer`, `spec-writer`, `reviewer`, `implementer`, `test-writer`, `test-runner`. Each is prompt text in the workflow script, run on an agent type (§4). |
+| **stage** | One step of the loop: `explore`, `plan`, `research`, `spec`, `implement`, `write-tests`, `run-tests`, `deliver`; the mechanical **preflight** (§3.3) comes first and has no stage value. Each stage is run by one agent call; two stages share a call where §1.4 says so (plan with a brief spec; delivery with the last working stage). The item's current stage is the `stage` frontmatter field (§5.1). |
+| **role** | The fixed contract an agent works under: `preflight`, `lead`, `researcher`, `explorer`, `spec-writer`, `reviewer`, `implementer`, `test-writer`, `test-runner`. Each is prompt text in the workflow script, run on an agent type (§4). |
 | **agent type** | A tool profile shipped in the plugin's `agents/` directory (the loop types `explorer`, `loop-thinker`, `loop-coder`, `loop-researcher`, `loop-frontend-tester`; the worker types `thinker`, `coder`, `researcher` for hand-written briefs; the opt-in `sheets`). Several roles share a type; the call supplies the role contract, model and effort (§4.1). |
 | **gate** | A checkpoint after `research` and after `spec`, set per launch to `none`, `agent` or `escalate` (§3.6). |
-| **preset** | A named argument set for a common entry point: `research`, `spec`, `build`, `full` (§3.2). |
-| **lead** | The role that makes the loop's judgement calls: it reads the item and the CLI's slot state at `plan` and, in the same call, writes the brief spec on the small-task path; it classifies test failures in the fix loop. It never implements, writes tests or runs tests. |
+| **preset** | A named shorthand for `until` and `gates`: `research`, `spec`, `build`, `full` (§3.2). A preset carries no route decision; the route is on the item (`spec-item-plan.md`). |
+| **lead** | The role that makes the loop's judgement calls: at the plan stage it decides the item's undecided plan fields (`research`, `spec`, `test`), drafts a missing `## Acceptance` and, in the same call, writes the brief spec on the small-task path (§3.13); it classifies test failures in the fix loop. It never implements, writes tests or runs tests. |
 | **test mode** | The kind of test the item's `verify` calls for: `none`, `build`, `manual`, `unit`, `http`, `unity-play`, `ui-flow`. The last four are **tested** modes; the first three put the item on the trivial path (§3.5). |
 | **trivial path** | An item whose test modes are all untested: the implementer implements and delivers, with the build gate as evidence; no test stages run. |
 | **delivering agent** | The last working agent of a run, which supplies the evidence the controller's deliver command carries (§3.9): the test-runner on the tested path, the implementer on the trivial path. |
 | **controller** | The session that launched the run — normally the supervisor. It owns `close`, `approve`, `release` and every decision the run escalates. |
 | **handle** | The claim handle the loop uses for the item: `task-loop:<KEY>` (`task-loop:ANT-11`). |
+| **plan field** | One of the item frontmatter fields `research`, `spec`, `test`. A field that holds a value is **decided** and the loop obeys it; an empty field is **undecided** and the lead decides it at the plan stage (`spec-item-plan.md` §1–§2). |
+| **preflight** | The mechanical start of a run: `anthill backlog work <KEY> --start --json` claims the item, verifies the placement and reads the bindings. It carries no judgement (`spec-item-plan.md` §3.3). |
+| **start state** | The JSON object preflight prints. It is the script's only source of item state: slot booleans, stored test-report result, plan fields, acceptance, claim, placement and bindings (§3.3, F-TL-I06). |
 
 ### 1.2 Invariants
 
@@ -70,18 +74,21 @@ changelogs cite them.
   `test-report.md`, and the runner is the agent that delivers it; no other
   role's claim of passing tests counts, and the implementer never delivers a
   tested item.
-- **F-TL-I06 Slot state never passes through free text.** The CLI computes
-  it (`anthill backlog work <KEY> --json`, §5.4); the plan stage copies it
-  into a schema of one boolean per slot (probe P3 in the design record: a
-  free-form string array came back as one prose sentence and every slot
-  read as empty).
+- **F-TL-I06 Item state reaches the script as CLI JSON.** Slot state, plan
+  fields, placement facts and bindings come from the start state
+  (`anthill backlog work <KEY> --start --json`, §3.3), either passed in the
+  launch argument `state` or relayed by the preflight agent as `{ exitCode,
+  stdout }` and parsed by the script (F-IP-I05). No agent's prose
+  carries state (probe P3 in the design record: a free-form string array came
+  back as one prose sentence and every slot read as empty).
 - **F-TL-I07 The work directory is the durable state.** The script holds no
   state across launches; a relaunch in any session reads the work directory
   through the CLI and continues from the first empty slot. Nothing depends on
   the Workflow run journal.
-- **F-TL-I08 Testing cannot be waived at launch.** No launch argument
-  disables the test stages. The trivial path follows only from the item's
-  `verify`, which triage sets (issue 8 §2).
+- **F-TL-I08 Testing follows the item.** No launch argument disables the test
+  stages. The path (trivial or tested) follows from the item's `test` plan
+  field alone; when `verify` names a test, the lead's `test` includes a tested
+  mode for it (F-IP-I06).
 - **F-TL-I09 One terminal transition per run.** Each run ends in exactly one
   of: item delivered (by the delivering agent), item to be blocked, item left
   `in-progress` with a review or escalated stage (the last two written by the
@@ -125,8 +132,10 @@ loop's agent types (§4.1) list only the tools their roles need and carry no
 skill listing, which brings a start to about 9–13k. The loop also merges
 steps that one role can do in one call:
 
-- The plan call of the lead also writes the brief spec when the spec depth
-  resolves to `brief`. A `full` spec is a separate spec-writer call.
+- The plan stage runs the lead only when the item has an undecided plan field
+  or no `## Acceptance` (F-IP-S02). When it runs, the same call also writes the
+  brief spec if the plan decides `brief` and research is not needed. A `full`
+  spec is a separate spec-writer call.
 - No agent delivers. The last working agent supplies `evidence.md`: the
   test-runner on the tested path (only on `Result: pass`), the implementer on
   the trivial path; the script emits the deliver commands.
@@ -139,14 +148,19 @@ Resulting agent starts per run:
 Start cost per type: `explorer` 9.1k (measured); `loop-thinker` ~9k, `loop-coder`
 ~13k, `loop-researcher` ~11k (estimates, measured in wave 5).
 
-| Path | Agents (type) | Count | Start cost |
+| Situation | Agents (type) | Count | Start cost |
 |---|---|---|---|
-| Trivial path, brief spec | lead (loop-thinker), explorer (explorer), implementer (loop-coder) | 3 | ~31k (3 general-purpose starts: 113k) |
-| Tested path, brief spec, no fix rounds | lead, explorer, implementer, test-writer (loop-coder), test-runner (loop-coder) | 5 | ~57k (5 general-purpose starts: 188k) |
+| Plan decided, spec attached, context filled, trivial path | implementer (loop-coder) | 1 | ~13k |
+| Plan decided, spec attached, tested path | explorer, implementer, test-writer (loop-coder), test-runner (loop-coder) | 4 | ~44k |
+| Plan decided as `brief`, trivial path | explorer, lead (brief spec), implementer | 3 | ~31k |
+| Bare item, key-only launch, trivial path | preflight (loop-thinker), explorer, lead (plan + brief spec), implementer | 4 | ~40k |
 | Each fix round | + lead (classify), + implementer or test-writer, + test-runner | +3 | +~35k |
 | Full spec | + spec-writer (loop-thinker) | +1 | +~9k |
 | Research | + researcher (loop-researcher) | +1 | +~11k |
 | Each `agent` gate that runs | + reviewer (loop-thinker) (+ the producer once on `revise`) | +1 or +2 | +~9k or more |
+
+A launch that passes `state` starts no preflight agent. A relaunch of an item
+whose plan is decided starts no lead for planning.
 
 A slot filled before launch removes its stage's agent from the count.
 
@@ -184,7 +198,7 @@ A slot filled before launch removes its stage's agent from the count.
     tests.md                 test-writer → test-runner (delivering agent)
     test-report.md           test-runner → lead (fix loop), test-runner (delivery)
     evidence.md              delivering agent (implementer | test-runner) → `anthill backlog deliver --evidence-file`
-    spec.attach              (example) pointer file: one line, a repo-relative path
+    instructions.attach      (example) pointer file: one line, a repo-relative path
     history/
       test-report.1.md       slot files moved aside by `work --clear`
 ```
@@ -200,9 +214,9 @@ inside the loop; the controller may fill any attachable slot before launch.
 |---|---|---|---|---|
 | `instructions` | `instructions.md` | controller (`delegate` skill) | every role | yes |
 | `requirements` | `requirements.md` | controller (interactive planning) | spec-writer, reviewer | yes |
-| `research` | `research.md` | researcher | spec-writer, reviewer, controller | yes |
-| `context` | `context.md` | explorer | spec-writer, lead, implementer | yes |
-| `spec` | `spec.md` | spec-writer (`full`), lead (`brief`, in the plan call) | explorer, implementer, test-writer, reviewer | yes |
+| `research` | `research.md` | researcher | spec-writer, reviewer, controller | yes (stored in the item's `research` field) |
+| `context` | `context.md` | explorer | lead, spec-writer, implementer | yes |
+| `spec` | `spec.md` | spec-writer (`full`), lead (`brief`, in the plan call or a separate call) | explorer, implementer, test-writer, reviewer | yes (stored in the item's `spec` field) |
 | `api` | `api.md` | implementer | test-writer, delivering agent | no |
 | `tests` | `tests.md` | test-writer | test-runner | no |
 | `test-report` | `test-report.md` | test-runner | lead, test-runner (delivery) | no |
@@ -343,6 +357,7 @@ evidence is the runner's.
 Path: trivial | tested
 ## Build gate (implementer, api.md)
 ## Compile gate (test-writer, tests.md)          tested path only
+## Tests (test-writer, tests.md)                 tested path only: the Cases, Files and Recipe sections of tests.md
 ## Test results (test-runner, test-report.md)    tested path only
 ## Acceptance checks (implementer | test-runner)
 ## Commits
@@ -353,16 +368,21 @@ the implementer's own record of the checks it ran at delivery; on the tested
 path it is copied verbatim from `test-report.md`. It reads `none named` when
 the item's Acceptance names no check.
 
-### 2.3 Attachment pointer files
+### 2.3 Attachment storage
 
-- **F-TL-W20** An attachment is a file `<slot>.attach` in the work
-  directory holding exactly one line: the attached document's path relative
-  to the installation root, forward slashes (`docs/specs/spec-task-loop.md`).
-- **F-TL-W21** A slot must not have both `<slot>.md` and `<slot>.attach`;
-  `attach` refuses it (§5.3) and `validate` reports it (§5.6).
+- **F-TL-W20** The slots `instructions`, `requirements` and `context` are
+  attached through a pointer file `<slot>.attach` in the work directory
+  holding exactly one line: the attached document's path relative to the
+  installation root, forward slashes (`docs/specs/spec-task-loop.md`).
+- **F-TL-W21** The slots `spec` and `research` are attached by storing the
+  path in the item's `spec` / `research` field (`anthill backlog attach <KEY>
+  spec|research <path>`, F-IP-C20); no pointer file exists for them. A slot
+  must not have both `<slot>.md` and an attachment; `attach` refuses it
+  (§5.3) and `validate` reports it (§5.6, F-IP-C22).
 - **F-TL-W22** Consumers never read `<slot>.attach` themselves. They read the
   path the CLI resolves (`slots.<slot>.path` in `work --json`), which is the
   `.md` file or the attachment target.
+- **F-TL-W23** The loop never writes to an attached document (F-IP-C24).
 
 ---
 
@@ -378,13 +398,13 @@ the item's Acceptance names no check.
 ```js
 {
   key: 'ANT-11',                 // required; any form the CLI accepts
+  state: { … },                  // optional: the start state (F-IP-C31) as an object; absent: the script runs a preflight agent
   preset: 'build',               // optional: research | spec | build | full; default build
   until: 'end',                  // optional override: research | spec | implement | end
   gates: {                       // optional overrides, each none | agent | escalate
     research: 'escalate',
     spec: 'none',
   },
-  specDepth: 'auto',             // optional override: auto | full | brief
   models:  { 'spec-writer': 'fable' },   // optional: role -> model, per run
   efforts: { implementer: 'high' },      // optional: role -> low | medium | high | xhigh | max
   placement: { mode: 'branch', name: 'task-loop-ANT-11' },  // optional: where the run commits; default { mode: 'current' }
@@ -392,6 +412,10 @@ the item's Acceptance names no check.
 }
 ```
 
+  `{ key }` alone is a complete launch (F-IP-L03). The arguments say how far
+  the run goes, how it is supervised and where it commits; they carry no route
+  decision (F-IP-I01): research and spec depth are plan fields of the item;
+  a launch that names either as an argument ends as `bad args`.
 - **F-TL-L06** `placement` says where the run commits. The controller
   prepares it before launch; roles verify it and never create, remove or
   switch a branch or a worktree. Shapes:
@@ -424,40 +448,35 @@ the item's Acceptance names no check.
   separator on `path` is trimmed. Each mode is one self-contained entry in
   the script's mode table. The script has no filesystem access: the plan
   stage checks that `path` is a worktree (F-TL-L08).
-- **F-TL-L07** The plan stage resolves the expected branch: for `current`,
-  the output of `git branch --show-current` at launch; for `branch` and
-  `worktree`, `name`, provided the checkout (for `worktree`, the worktree at
-  `path`, verified with `git -C '<path>' branch --show-current`) is on it,
-  else the run ends `blocked` with reason
-  `placement mismatch: expected <name>, found <current>` (worktree:
+- **F-TL-L07** The preflight resolves the expected branch
+  (`start.placement.branch`, F-IP-C33): for `current`, the output of `git
+  branch --show-current` at launch; for `branch` and `worktree`, `name`,
+  provided the checkout (for `worktree`, the worktree at `path`) is on it;
+  otherwise `start.placement.ok` is false and `start.placement.reason`
+  carries `placement mismatch: expected <name>, found <current>` (worktree:
   `placement mismatch: expected worktree <path> on <name>, found <toplevel or
-  the git error> on <current>`). The expected branch is returned by the plan
-  call (`branch`) and passed to every implementer, test-writer and
-  test-runner prompt as `EXPECTED BRANCH`. Before committing (test-runner:
-  before running anything) each of those roles runs
-  `git -C '<CHECKOUT>' branch --show-current` (every mode when the prompt
-  has a `CHECKOUT` line; else `git branch --show-current`); a result other than the
-  expected branch returns `blocked` with reason
-  `placement mismatch: expected <x>, found <y>`. Role contracts name no
-  branch and run no checkout or switch. The run's return value reports
+  the git error> on <current>`). The script ends the run `blocked` with that
+  reason only when it reaches implement (F-IP-P04). The expected branch is
+  passed to every implementer, test-writer and test-runner prompt as
+  `EXPECTED BRANCH`. Before committing (test-runner: before running anything)
+  each of those roles runs `git -C '<CHECKOUT>' branch --show-current` (every
+  mode when the prompt has a `CHECKOUT` line; else `git branch
+  --show-current`); a result other than the expected branch returns `blocked`
+  with reason `placement mismatch: expected <x>, found <y>`. Role contracts
+  name no branch and run no checkout or switch. The run's return value reports
   `placement: { mode, branch, path }`; `path` is `''` in `current` and
   `branch` modes.
-- **F-TL-L08** Worktree facts. In worktree mode the plan returns `root` (the
-  installation root) and `repo` (the main checkout) in addition to `branch`.
-  The lead takes `root` from the `root` field of `anthill backlog work
-  --json` when it has one, else from `git rev-parse --show-toplevel` run in
-  the session's working directory; `repo` is the first `worktree` entry of
-  `git -C '<path>' worktree list --porcelain`. The plan blocks, with a
-  `placement mismatch: …` reason, when `path` is not the toplevel of a linked
-  worktree, when its branch is not `name`, when `path` is the main checkout,
-  or when `root` has no `.anthill/` directory. After the plan the script
-  blocks with `placement mismatch: expected <name>, found <branch>` when the
-  plan's `branch` is not `name`, and with `plan: worktree placement: root or
-  repo not reported` when `root` or `repo` is empty. Every later prompt then
-  carries `PLACEMENT`, `ROOT`, `REPO`, `CHECKOUT` and `BRANCH` lines, names
-  the work directory as an absolute path under `ROOT`, and writes every
-  `anthill` command as `anthill --root '<ROOT>' …`. The plan prompt carries
-  the `PLACEMENT` line only. `PLACEMENT` appears in every mode on every
+- **F-TL-L08** Worktree facts. In worktree mode the start state carries
+  `root` (the installation root) and `start.placement.repo` (the main
+  checkout). The script takes `ROOT` from `root`, `REPO` from
+  `start.placement.repo` and `CHECKOUT` from `placement.path`; it ends the run
+  `blocked` with `preflight: worktree placement: root not reported` when
+  `root` is empty, and with `placement mismatch: start state has mode <x>,
+  launch has <y>` when the start state's placement mode differs from the
+  launch's (F-IP-P04). Every prompt after preflight carries `PLACEMENT`,
+  `ROOT`, `REPO`, `CHECKOUT` and `BRANCH` lines, names the work directory as
+  an absolute path under `ROOT`, and writes every `anthill` command as
+  `anthill --root '<ROOT>' …`. `PLACEMENT` appears in every mode on every
   stage; `ROOT`, `REPO`, `CHECKOUT` and `BRANCH` appear in worktree mode
   only. The explore brief names `CHECKOUT` as the repo. The script uses no
   agent `isolation` option and emits no git or worktree command in any
@@ -465,12 +484,14 @@ the item's Acceptance names no check.
 - **F-TL-L09** Path-bound gates and recipes. A gate or recipe bound to one
   fixed path or one tool instance (a Unity Editor bound to one project path)
   carries a `Path-bound: <what it is bound to>` entry in its section of
-  `.anthill/task-loop/bindings.md`. In worktree mode the plan blocks with
-  `worktree placement: <the build gate | the test compile gate | recipe
-  <mode>> is path-bound: <its Path-bound value>` when the item's repo build
-  gate, or (tested modes) its test compile gate or the recipe of one of its
-  tested modes, carries the entry. Leases in `.anthill/resources.md` apply in
-  every placement; a lease on the repo's checkout is a lease on `CHECKOUT`.
+  `.anthill/task-loop/bindings.md`; the CLI reports the entries in
+  `start.bindings.path-bound` (F-IP-C34). In worktree mode, after the test
+  modes are known, the script blocks with `worktree placement: <section> is
+  path-bound: <value>` when the build gate (`build-gate`), or (tested path)
+  the test compile gate (`test-compile-gate`) or the recipe of one of the
+  item's tested modes (`recipe:<mode>`) carries the entry (F-IP-S03). Leases
+  in `.anthill/resources.md` apply in every placement; a lease on the repo's
+  checkout is a lease on `CHECKOUT`.
 - **F-TL-L10** Worktree lifecycle. The controller creates the worktree
   before launch (`git -C '<repo>' worktree add -b <name> '<path>' <base>`,
   without `-b` when the branch exists; a worktree already listed on
@@ -479,14 +500,13 @@ the item's Acceptance names no check.
   `<ROOT>/.anthill/worktrees/<name>`, which the scaffold ignore rule
   `.anthill/worktrees/` covers. The loop never creates or removes a
   worktree. On `blocked`, `escalate` or `review` the worktree and its branch
-  stay, and a relaunch with the same placement continues in them: the plan
-  re-verifies and the role checks pass because the branch is still checked
-  out there.
+  stay, and a relaunch with the same placement continues in them: the
+  preflight re-verifies and the role checks pass because the branch is still
+  checked out there.
 - **F-TL-L11** Runs with `until` `research` or `spec` ignore placement in
-  every mode: the args are still validated, the lead skips its placement step
-  and returns `branch`, `root` and `repo` as `''`, no prompt carries worktree
-  facts, and the script runs no worktree check. Worktree mode is for runs
-  that reach implement.
+  every mode: the args are still validated, the preflight command carries no
+  placement flag (F-IP-P03), no prompt carries worktree facts, and the script
+  runs no worktree check. Worktree mode is for runs that reach implement.
 
 - **F-TL-L05** `models` and `efforts` override the §4.2 table for this run
   only. Each is an object whose keys are role names from §4.2 and whose
@@ -496,37 +516,46 @@ the item's Acceptance names no check.
   at once with `outcome: blocked`, `reason: "bad args: …"`. Examples:
   `models: { 'spec-writer': 'fable' }` (spec with fable);
   `models: { 'spec-writer': 'sonnet' }` (spec with sonnet);
-  `specDepth: 'brief', models: { implementer: 'opus' }` (brief spec, opus
-  implementer).
+  `preset: 'spec', models: { 'spec-writer': 'opus' }` (spec with opus).
 
 
 - **F-TL-L03** Arguments are resolved as: preset defaults (§3.2), then each
-  explicitly given field overrides. An unknown preset, field value or a
-  missing key ends the run at once with `outcome: blocked`,
-  `reason: "bad args: …"`, without touching the item.
+  explicitly given field overrides. An unknown preset, field value, a
+  route-decision key (research or spec depth), a non-object `state` or a missing key ends
+  the run at once with `outcome: blocked`, `reason: "bad args: …"`, without
+  touching the item.
 - **F-TL-L04** Any item can enter the loop, in any status, including an
-  untriaged one. The plan stage's `claim` succeeds from every status, needs
-  no `--force` and takes over a claim another handle holds, recording the
-  jump in `## Log` (`anthill-cli/docs/BACKLOG_V2_SPEC.md:134`, rules
-  `:148-170`). Whether launching on an item is right — readiness, the user's
-  greenlight, a live worker holding it — is the controller's decision before
-  launch (`delegate` step 1).
+  untriaged one. The preflight's claim (`work --start`, F-IP-C31) succeeds
+  from every status, needs no `--force` and takes over a claim another handle
+  holds, recording the jump in `## Log`
+  (`anthill-cli/docs/BACKLOG_V2_SPEC.md:134`, rules `:148-170`). Whether
+  launching on an item is right — readiness, the user's greenlight, a live
+  worker holding it — is the controller's decision before launch (`delegate`
+  step 1).
+- **F-TL-L12 Discovered research is reviewed.** When the lead decides
+  `research: needed` in this run and the launch gave no `gates.research`
+  value of its own (a preset's default does not count), the research gate of
+  this run is `escalate`: the run ends `review` at `research-review` after the
+  researcher (F-IP-L04). A launch that names `gates.research` gets that value.
 
 ### 3.2 Presets
 
-| Preset | `until` | Research | Spec depth | Gates (research / spec) | Runs | Typical use |
-|---|---|---|---|---|---|---|
-| `build` (default) | `end` | never | `auto` | `none` / `none` | plan (+ `brief` spec if empty) → explore → [`full` spec] → implement → [write-tests → run-tests → fix loop]; delivery by the last agent | plan settled, spec written or attached; or a small change with no spec |
-| `spec` | `spec` | never | `full` | `escalate` / `escalate` | plan → explore → `full` spec → spec gate | requirements settled; hand to the smart spec-writer |
-| `research` | `research` | always | `auto` | `escalate` / `escalate` | plan → research → research gate (no spec is written) | open proposals to discuss with the supervisor |
-| `full` | `end` | lead decides | `full` | `agent` / `agent` | every stage; research when the lead finds an open question | autonomous end-to-end run |
+A preset is shorthand for `until` and `gates` (F-IP-L01); it carries no route
+decision.
+
+| Preset | `until` | Gates (research / spec) | Typical use |
+|---|---|---|---|
+| `build` (default) | `end` | `none` / `none` | a settled plan, or a small change; the item's plan fields decide which stages run |
+| `spec` | `spec` | `escalate` / `escalate` | requirements settled; hand to the spec-writer and stop at the spec gate |
+| `research` | `research` | `escalate` / `escalate` | open proposals to discuss with the supervisor; stops at the research gate |
+| `full` | `end` | `agent` / `agent` | autonomous end-to-end run |
 
 - **F-TL-P01** Default gates: `escalate` for the `research` and `spec`
   presets, `none` for `build`, `agent` for `full`; each overridable per launch.
-- **F-TL-P02** Spec depth `auto`: `spec` slot filled → used as is;
-  `requirements` or `research` filled → `full`; neither → `brief`.
-  Depth `full` / `brief` force that depth when the slot is empty; a filled
-  `spec` slot is always used as is.
+- **F-TL-P02** The spec depth is the item's `spec` plan field: a keyword
+  (`brief`: the lead writes a 10–30 line spec; `full`: the spec-writer writes a
+  full spec) or a path to an existing spec; a filled `spec` slot is always used
+  as is. The lead decides an undecided field at the plan stage (§3.13).
 - **F-TL-P03** `until` names the last stage to run. After that stage (and its
   gate) the run ends with `outcome: review` and the item's stage set to
   `<until>-review` for `research` and `spec`, or `implement` left as is.
@@ -535,64 +564,92 @@ the item's Acceptance names no check.
 ### 3.3 Stage order and skip rules
 
 ```
-plan (+brief spec) ─► research? ─► [research gate] ─► explore ─► full spec? ─► [spec gate]
-  ─► implement ──(trivial path: implementer delivers)
-  ─► write-tests ─► run-tests ─► fix loop (≤2 rounds) ──(tested path: runner delivers on pass)
+preflight ─► explore? ─► plan? ─► research? ─► [research gate] ─► spec? ─► [spec gate]
+  ─► implement ──(trivial path: implementer supplies the evidence)
+  ─► write-tests ─► run-tests ─► fix loop (≤2 rounds) ──(tested path: runner supplies the evidence on pass)
 ```
 
-- **F-TL-S01 plan** always runs (lead). It initialises the work directory,
-  claims the item, reads the slot state, classifies the test mode and — in
-  the same call — writes the brief spec when the spec slot is empty, the
-  depth resolves to `brief` (F-TL-P02) and `until` is not `research`.
-- **F-TL-S02 research** runs when the `research` slot is empty and the
-  preset's research rule says so: `always`; `lead` and the lead's
-  `needsResearch` is true; never for `never`.
-- **F-TL-S03 explore** runs when the run continues past `research` and the
-  `context` slot is empty.
-- **F-TL-S04 spec** runs as its own call when the `spec` slot is still empty
-  after plan: depth `full` → spec-writer. A `brief` spec the plan call failed
-  to write gets one separate lead call (the same instructions plus
-  `context.md`).
-- **F-TL-S05 implement** runs when the `api` slot is empty.
-- **F-TL-S06 write-tests** runs on the tested path when the `tests` slot is
+A route question is **resolved** when its plan field is decided or the slot it
+governs is filled. The stage rules are those of `spec-item-plan.md` §4.2–§4.3a;
+this section states the loop's side of them.
+
+- **F-TL-S00 preflight** runs first. With the launch argument `state` the
+  script uses it and starts no agent (F-IP-P01); without it one `preflight`
+  agent runs `anthill backlog work <KEY> --start [placement flags] --json` and
+  returns `{ exitCode, stdout }`, which the script parses with `JSON.parse`
+  (F-IP-P02, F-IP-P03). The script validates the start state's shape and the
+  rows of F-IP-P04 in order; a failure before the claim is held ends the run
+  `blocked` with `heldClaim: false` and no controller command.
+- **F-TL-S01 explore** runs when the `context` slot is empty.
+- **F-TL-S02 plan** runs the lead when any of `research`, `spec`, `test` is
+  unresolved or the item has no `## Acceptance`, after explore. The lead
+  writes only the undecided fields (§3.13). The call also writes the brief
+  spec when the `spec` slot is empty, `until` is not `research`, the spec is
+  or becomes `brief`, and research is not `needed`.
+- **F-TL-S03 recipes and path-bound entries.** With the test modes known, a
+  tested mode missing from `start.bindings.recipes` ends the run `blocked`
+  with reason `no test recipe for mode <m>`; in worktree placement a
+  path-bound gate or recipe blocks as F-TL-L09 says.
+- **F-TL-S04 research** runs when the item's `research` field is `needed`
+  and the `research` slot is empty. When `until` is `research` and the field
+  is `none`, the run ends `blocked` with reason `until research: the item's
+  plan says research none`.
+- **F-TL-S05 spec** runs as its own call when the `spec` slot is still empty
+  after the plan stage: `full` → spec-writer; `brief` → lead (the same
+  instructions plus `context.md`).
+- **F-TL-S06 implement** runs when the `api` slot is empty.
+- **F-TL-S07 write-tests** runs on the tested path when the `tests` slot is
   empty.
-- **F-TL-S07 run-tests** runs on the tested path unless `test-report` is
-  filled with `Result: pass`. A filled report with `fail` or `error` enters
-  the fix loop's classification directly.
-- **F-TL-S08 delivery** is executed by the delivering agent within its
+- **F-TL-S08 run-tests** runs on the tested path unless the stored
+  `test-report` reads `Result: pass`. The stored report is read by its result
+  (F-IP-R02): empty → run-tests; `pass` → delivery from the report; `fail` →
+  classify the failure, then the fix loop; `error` or no parseable result →
+  run-tests, because the earlier run could not execute and the report says
+  nothing about the code.
+- **F-TL-S09 delivery** is executed by the delivering agent within its
   working call when the run reaches the end (§3.9): the implementer on the
   trivial path, the test-runner on `Result: pass` on the tested path, each
   supplying `evidence.md`; the script emits the deliver commands. It is not a
   separate agent, except the refresh call of F-TL-D05.
-- **F-TL-S09** Every stage agent's first command is
+- **F-TL-S10** Every stage agent's first command is
   `anthill backlog stage <KEY> <stage> --by task-loop:<KEY>`, so the
-  backlog shows the running stage.
+  backlog shows the running stage. The preflight agent runs the one command
+  its prompt gives and no stage command.
+- **F-TL-S11 Resuming.** A run resumes from the start state alone (F-IP-R05):
+  a stage writes its slot file last, so a stage that died left its slot empty
+  and the next run starts there (F-IP-R01); the implementer starts from `git
+  log --oneline --grep '^<KEY>:'` on the expected branch (F-IP-R03);
+  `work --clear <slot>` is for redoing a completed stage, never for resuming.
 
 ### 3.4 Gates apply to work produced in this launch
 
 - **F-TL-G01** A gate applies when its stage ran in this launch, or when the
-  item's recorded stage equals that stage name at plan time (the previous run
+  item's recorded stage equals that stage name at launch (the previous run
   stopped inside that stage, so its output was never gated).
 - **F-TL-G02** A gate does not apply to a slot the controller filled or
   attached before launch: the controller placed it and reviewed it.
-- **F-TL-G03** A recorded stage of `research-review` or `spec-review` at plan
-  time means the controller relaunched after reviewing; that gate counts as
+- **F-TL-G03** A recorded stage of `research-review` or `spec-review` at
+  launch means the controller relaunched after reviewing; that gate counts as
   passed.
 
 ### 3.5 Test mode and the trivial path
 
-- **F-TL-T01** At plan the lead classifies the item's `verify` and
-  `## Acceptance` into a non-empty set of test modes (enum array, §3.10 PLAN).
-  `none` = no verify or `none`; `build` = only a compile / build check;
-  `manual` = a human look only; `unit`, `http`, `unity-play`, `ui-flow` =
-  the tested modes.
+- **F-TL-T01** The item's `test` plan field holds a non-empty list of test
+  modes (`spec-item-plan.md` §2.1). When it is undecided the lead classifies
+  the item's `verify` and `## Acceptance` into modes at the plan stage and
+  writes them with `anthill backlog plan`. `none` = no verify or `none`
+  (prose and configuration with no build); `build` = only a compile / build
+  check; `manual` = a human look only; `unit`, `http`, `unity-play`,
+  `ui-flow` = the tested modes. A `verify` that names a test always yields a
+  tested mode.
 - **F-TL-T02** The item is on the **tested path** when any mode is tested;
-  otherwise on the **trivial path**: the implementer implements and delivers,
-  evidence = the build gate in `api.md`.
+  otherwise on the **trivial path**: the implementer implements and supplies
+  the evidence, evidence = the build gate in `api.md`.
 - **F-TL-T03** A tested mode with no recipe in
-  `.anthill/task-loop/bindings.md` ends the run at plan with
-  `outcome: blocked`, reason `no test recipe for mode <m>`; the controller
-  blocks the item from `controllerCommands`.
+  `.anthill/task-loop/bindings.md` (`start.bindings.recipes`) ends the run
+  with `outcome: blocked`, reason `no test recipe for mode <m>`, before any
+  stage past the plan; the controller blocks the item from
+  `controllerCommands`.
 
 ### 3.6 Gates
 
@@ -695,9 +752,11 @@ its reviser on `revise` is the lead.
   script builds, which the controller runs before anything else on
   completion (`delegate` step 5). This keeps every exit path free of extra
   agent starts and independent of whether an agent survived.
-- **F-TL-H04** When the plan stage could not claim the item (the claim
-  command failed, or the plan agent died before claiming), the run returns
-  `outcome: blocked` with `heldClaim: false` and no `controllerCommands`.
+- **F-TL-H04** When preflight could not produce a usable start state or the
+  claim (the preflight agent died or exited non-zero, `stdout` is not JSON,
+  the shape is invalid, or `start.claimed` is false), the run returns
+  `outcome: blocked` with `heldClaim: false`, reason `preflight: <what
+  failed>` and no `controllerCommands`.
 
 ### 3.9 Delivery
 
@@ -770,29 +829,22 @@ const TEST_MODES = ['none', 'build', 'manual', 'unit', 'http', 'unity-play', 'ui
 const STAGES = ['plan', 'research', 'research-review', 'explore', 'spec', 'spec-review',
   'implement', 'write-tests', 'run-tests', 'deliver', 'escalated']
 
-// plan (lead) — slot state copied from `anthill backlog work <KEY> --json`;
-// wroteBriefSpec reports the brief spec written in the same call (F-TL-S01)
-const PLAN = { type: 'object',
-  required: ['status', 'reason', 'claimed', 'item', 'slots', 'testReportResult', 'testModes',
-             'needsResearch', 'missingRecipes', 'wroteBriefSpec', 'branch', 'root', 'repo'],
+// preflight (F-IP-P02): the agent relays the CLI's exit code and standard output
+const PREFLIGHT = { type: 'object', required: ['exitCode', 'stdout'],
+  properties: { exitCode: { type: 'integer' }, stdout: STR } }
+
+// plan (lead, F-IP-S02): the item's plan values after the `anthill backlog plan` command
+const PLAN = { type: 'object', required: ['status', 'reason'],
   properties: {
-    status: { enum: ['ok', 'blocked'] },
+    status: { enum: ['ok', 'blocked', 'escalate'] },
     reason: STR,
-    claimed: BOOL,                                   // true when this run now holds the claim
-    item: { type: 'object', required: ['id', 'status', 'stage', 'claimedByBefore'],
-      properties: { id: STR, status: STR, stage: { enum: [...STAGES, ''] }, claimedByBefore: STR } },
-    slots: { type: 'object',
-      required: ['research', 'requirements', 'instructions', 'context', 'spec', 'api', 'tests', 'testReport'],
-      properties: { research: BOOL, requirements: BOOL, instructions: BOOL, context: BOOL,
-                    spec: BOOL, api: BOOL, tests: BOOL, testReport: BOOL } },  // as read, before the brief spec
-    testReportResult: { enum: ['pass', 'fail', 'error', 'none'] },
-    testModes: { type: 'array', minItems: 1, items: { enum: TEST_MODES } },
-    needsResearch: BOOL,
-    missingRecipes: { type: 'array', items: { enum: TEST_MODES } },
-    wroteBriefSpec: BOOL,
-    branch: STR,    // the confirmed branch (F-TL-L07); '' when placement is ignored (F-TL-L11)
-    root: STR,      // worktree placement: the installation root; '' otherwise (F-TL-L08)
-    repo: STR,      // worktree placement: the main checkout; '' otherwise
+    escalation: ESCALATION,
+    research: STR,                                                 // the item's values after the plan command
+    spec: STR,
+    test: { type: 'array', items: { enum: TEST_MODES } },
+    decided: { type: 'array', items: { enum: ['research', 'spec', 'test'] } },  // the fields this call wrote
+    wroteAcceptance: BOOL,
+    wroteBriefSpec: BOOL,                                          // the brief spec written in the same call
   } }
 
 // research, explore, spec, revisions — one generic stage result
@@ -819,7 +871,7 @@ const WRITE_TESTS = { type: 'object', required: ['status', 'reason', 'summary', 
     compileGate: GATE, files: { type: 'array', items: STR }, commits: { type: 'array', items: STR },
     escalation: ESCALATION } }
 
-const RUN_TESTS = { type: 'object', required: ['result', 'summary', 'runs', 'delivery', 'acceptanceChecks'],
+const RUN_TESTS = { type: 'object', required: ['result', 'summary', 'runs', 'acceptanceChecks'],
   properties: { result: { enum: ['pass', 'fail', 'error'] }, summary: STR,
     runs: { type: 'array', items: { type: 'object', required: ['recipe', 'command', 'exitCode', 'passed', 'failed'],
       properties: { recipe: STR, command: STR, exitCode: { type: 'integer' },
@@ -843,7 +895,8 @@ const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instruction
   stage: 'deliver',                // the stage the item carries once controllerCommands have run
   path: 'trivial' | 'tested' | null,
   testModes: ['unit'],
-  stagesRun: ['plan', 'explore', 'implement', 'write-tests', 'run-tests'],
+  plan: { research: 'none', spec: 'brief', test: ['unit'], decidedByRun: [] },  // the item's plan after the run; decidedByRun = fields the lead wrote
+  stagesRun: ['preflight', 'explore', 'plan', 'implement', 'write-tests', 'run-tests'],
   agents: 5,                       // agent starts in this launch (§1.4)
   fixRounds: 0,
   models: { lead: 'sonnet', implementer: 'sonnet', ... },  // role -> model used this run, all roles
@@ -855,7 +908,7 @@ const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instruction
     acceptance: { by: 'implementer' | 'test-runner', checks: [...] },  // F-TL-D06
   },
   commits: ['abc1234'],
-  branch: 'task-loop-ANT-11',      // the confirmed branch the commits land on; '' before plan resolves it
+  branch: 'task-loop-ANT-11',      // the confirmed branch the commits land on; '' before preflight resolves it
   placement: { mode: 'branch', branch: 'task-loop-ANT-11', path: '' },  // the resolved placement; path is the worktree directory or ''
   workDir: '.anthill/backlog/work/ANT-11',
   reviewFile: '.anthill/backlog/work/ANT-11/spec.md',  // outcome review
@@ -864,8 +917,8 @@ const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instruction
   controllerCommands: [            // run in order by the controller on completion (F-TL-H03)
     ['anthill', 'backlog', 'stage', 'ANT-11', 'spec-review', '--by', 'task-loop:ANT-11'],
   ],
-  heldClaim: true,                 // false when the run never claimed (F-TL-H04)
-  takenOverFrom: '',               // the previous claimant when the plan claim took the item over
+  heldClaim: true,                 // false when the run never held the claim (F-TL-H04)
+  takenOverFrom: '',               // the previous claimant when preflight's claim took the item over
   followups: ['…'],
 }
 ```
@@ -875,224 +928,205 @@ const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instruction
 The script below is normative for control flow; prompt wording may be
 tightened in implementation. Role contracts live at the bottom of the
 script in `roleContract(role)` (F-TL-A04, not shown here); prompt builders
-carry only the per-run facts.
+carry only the per-run facts. The listing shows the preset table and the run
+body; argument resolution (`resolveArgs`), the start-state shape check
+(`stateProblem`) and the helpers `call`, `run`, `implementStage`, `delivered`,
+`gate` and `runTests` follow §3.1, §3.3, §3.8, §3.9 and §3.10.
 
 ```js
 export const meta = {
   name: 'task-loop',
-  description: 'Carry one backlog item through plan, research, explore, spec, implement, write-tests and run-tests to delivery, one role agent per stage',
-  whenToUse: 'Launched by the delegate skill with {key, preset, ...}; never by hand-written briefs',
+  description: 'Carry one backlog item through preflight, explore, plan, research, spec, implement, write-tests and run-tests to delivery, one role agent per stage',
+  whenToUse: 'Launched by the delegate skill with {key, state, preset, ...}; never by hand-written briefs',
   phases: [
-    { title: 'Plan' }, { title: 'Research' }, { title: 'Explore' }, { title: 'Spec' },
+    { title: 'Preflight' }, { title: 'Explore' }, { title: 'Plan' }, { title: 'Research' }, { title: 'Spec' },
     { title: 'Implement' }, { title: 'Test' }, { title: 'Deliver' },
   ],
 }
 
-// ... schemas from §3.10 ...
+// ... schemas from §3.10; resolveArgs, stateProblem, call, run, implementStage, delivered, gate, runTests ...
 
 const PRESETS = {
-  build:    { until: 'end',      research: 'never',  specDepth: 'auto', gates: { research: 'none',     spec: 'none' } },
-  spec:     { until: 'spec',     research: 'never',  specDepth: 'full', gates: { research: 'escalate', spec: 'escalate' } },
-  research: { until: 'research', research: 'always', specDepth: 'auto', gates: { research: 'escalate', spec: 'escalate' } },
-  full:     { until: 'end',      research: 'lead',   specDepth: 'full', gates: { research: 'agent',    spec: 'agent' } },
+  build:    { until: 'end',      gates: { research: 'none',     spec: 'none' } },
+  spec:     { until: 'spec',     gates: { research: 'escalate', spec: 'escalate' } },
+  research: { until: 'research', gates: { research: 'escalate', spec: 'escalate' } },
+  full:     { until: 'end',      gates: { research: 'agent',    spec: 'agent' } },
 }
 const TESTED = ['unit', 'http', 'unity-play', 'ui-flow']
 const MAX_FIX_ROUNDS = 2
-// Role → agent type, model, effort (§4.2).
-const ROLES = {
-  lead:          { type: 'loop-thinker',    model: 'sonnet', effort: 'medium' },
-  researcher:    { type: 'loop-researcher', model: 'opus',   effort: 'high' },
-  explorer:      { type: 'explorer',        model: 'haiku',  effort: 'low' },
-  'spec-writer': { type: 'loop-thinker',    model: 'opus',   effort: 'high' },
-  reviewer:      { type: 'loop-thinker',    model: 'opus',   effort: 'high' },
-  implementer:   { type: 'loop-coder',      model: 'sonnet', effort: 'medium' },
-  'test-writer': { type: 'loop-coder',      model: 'sonnet', effort: 'medium' },
-  'test-runner': { type: 'loop-coder',      model: 'haiku',  effort: 'low' },
-}
-
-function resolveArgs(raw) {
-  const r = raw || {}
-  const preset = r.preset || 'build'
-  const p = PRESETS[preset]
-  if (!p) return { error: `unknown preset ${preset}` }
-  if (typeof r.key !== 'string' || !r.key) return { error: 'missing key' }
-  const until = r.until || p.until
-  if (!['research', 'spec', 'implement', 'end'].includes(until)) return { error: `bad until ${until}` }
-  const gates = { ...p.gates, ...(r.gates || {}) }
-  for (const g of ['research', 'spec'])
-    if (!['none', 'agent', 'escalate'].includes(gates[g])) return { error: `bad gate ${g}=${gates[g]}` }
-  const specDepth = r.specDepth || p.specDepth
-  if (!['auto', 'full', 'brief'].includes(specDepth)) return { error: `bad specDepth ${specDepth}` }
-  return { key: r.key, preset, until, gates, specDepth, research: p.research }
-}
-
-// Spec depth for an empty spec slot (F-TL-P02).
-const depthFor = (a, s) => a.specDepth !== 'auto' ? a.specDepth : ((s.requirements || s.research) ? 'full' : 'brief')
-
-const a = resolveArgs(args)
-if (a.error) return { outcome: 'blocked', key: args && args.key, reason: `bad args: ${a.error}`,
-                      heldClaim: false, stage: '', controllerCommands: [], agents: 0 }
-
-let KEY = a.key
-const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, testModes: [],
-              stagesRun: [], agents: 0, fixRounds: 0, deliveredBy: null, evidence: {}, commits: [],
-              followups: [], controllerCommands: [], heldClaim: false, takenOverFrom: '' }
-const handle = () => `task-loop:${KEY}`
-const dir = () => `.anthill/backlog/work/${KEY}`
-const STOP = Symbol('stop')
-const stop = (outcome, fields) => ({ [STOP]: true, outcome, ...fields })
-
-async function call(stageName, roleName, facts, schema, phaseTitle) {
-  out.agents += 1
-  const spec = ROLES[roleName]
-  const type = roleName === 'test-runner' && out.testModes.includes('ui-flow') ? 'loop-frontend-tester' : spec.type
-  const r = await agent(`${roleContract(roleName)}\n\n${facts}`, {
-    agentType: `anthill-claude:${type}`, model: spec.model, effort: spec.effort,
-    schema, label: `${stageName} ${KEY}`, phase: phaseTitle })
-  out.stagesRun.push(stageName)
-  return r
-}
-
-// One working stage. Throws a stop on null / blocked / escalate.
-async function run(stageName, roleName, prompt, schema, phaseTitle) {
-  const r = await call(stageName, roleName, prompt, schema, phaseTitle)
-  if (!r) throw stop('blocked', { reason: `${stageName}: agent died` })
-  if (roleName === 'implementer' && out.path === 'trivial') recordChecks(r, 'implementer')
-  if (r.status === 'blocked') throw stop('blocked', { reason: `${stageName}: ${r.reason}` })
-  if (r.status === 'escalate') throw stop('escalate', { escalation: r.escalation, reason: `${stageName}: ${r.reason}` })
-  if (r.followups) out.followups.push(...r.followups)
-  if (r.commits) out.commits.push(...r.commits)
-  return r
-}
-
-// F-TL-D06
-const failedCheck = r => ((r && Array.isArray(r.acceptanceChecks)) ? r.acceptanceChecks : []).find(c => c.passed !== true)
-const checkLine = c => `${c.check}: ${c.command} (exit ${c.exitCode})`
-function recordChecks(r, by) {
-  if (r && Array.isArray(r.acceptanceChecks)) out.evidence.acceptance = { by, checks: r.acceptanceChecks }
-}
-
-function delivered(r, by) {
-  const f = failedCheck(r)
-  if (f) throw stop('blocked', { reason: `acceptance check failed: ${checkLine(f)}` })
-  if (!r || !r.delivery || !r.delivery.ran || r.delivery.exitCode !== 0)
-    throw stop('blocked', { reason: `deliver by ${by} failed: ${(r && r.delivery && r.delivery.detail) || 'not run'}` })
-  out.deliveredBy = by
-  return { ...out, outcome: 'delivered', stage: 'deliver' }
-}
-
-async function gate(which, producerRole, ranNow, recordedStage) {
-  const mode = a.gates[which]
-  const applies = ranNow || recordedStage === which                  // F-TL-G01
-  if (!applies || recordedStage === `${which}-review` || mode === 'none') return
-  if (mode === 'escalate')
-    throw stop('review', { stage: `${which}-review`, reviewFile: `${dir()}/${which}.md` })
-  const ph = which === 'research' ? 'Research' : 'Spec'
-  const v = await call(`review-${which}`, 'reviewer', reviewPrompt(which), REVIEW, ph)
-  if (!v) throw stop('blocked', { reason: `${which} review: agent died` })
-  if (v.verdict === 'escalate') throw stop('escalate', { escalation: v.escalation, reason: `${which} review: ${v.summary}` })
-  if (v.verdict === 'revise') await run(which, producerRole, revisePrompt(which, v.findings), STAGE, ph)
-}
-
-async function runTests(deliver) {
-  let r = await call('run-tests', 'test-runner', runTestsPrompt(deliver), RUN_TESTS, 'Test')
-  if (!r) throw stop('blocked', { reason: 'run-tests: agent died' })
-  if (r.result === 'pass' && failedCheck(r)) r = { ...r, result: 'fail' }   // F-TL-D06
-  out.evidence.tests = { by: 'test-runner', result: r.result, runs: r.runs }
-  out.evidence.acceptance = { by: 'test-runner', checks: Array.isArray(r.acceptanceChecks) ? r.acceptanceChecks : [] }
-  return r
-}
 
 try {
-  // ---- plan (+ brief spec in the same call) ----
-  phase('Plan')
-  const plan = await call('plan', 'lead', planPrompt(a), PLAN, 'Plan')
-  if (!plan) return { ...out, outcome: 'blocked', reason: 'plan: agent died' }
-  KEY = plan.item.id || KEY
-  out.key = KEY
-  out.heldClaim = plan.claimed
-  if (plan.item.claimedByBefore && plan.item.claimedByBefore !== handle()) out.takenOverFrom = plan.item.claimedByBefore
-  if (!plan.claimed) return { ...out, outcome: 'blocked', reason: `plan: ${plan.reason}`, stage: plan.item.stage }
-  if (plan.status === 'blocked') throw stop('blocked', { reason: `plan: ${plan.reason}` })
-  if (plan.missingRecipes.length) throw stop('blocked', { reason: `no test recipe for mode ${plan.missingRecipes.join(', ')}` })
-  const s = plan.slots
-  const recorded = plan.item.stage
-  out.testModes = plan.testModes
-  const tested = plan.testModes.some(m => TESTED.includes(m))
-  out.path = tested ? 'tested' : 'trivial'
-  let ranSpec = false, specRole = 'spec-writer'
-  if (!s.spec && plan.wroteBriefSpec) { s.spec = true; ranSpec = true; specRole = 'lead' }
-
-  // ---- research ----
-  const wantResearch = a.research === 'always' || (a.research === 'lead' && plan.needsResearch)
-  let ranResearch = false
-  if (wantResearch && !s.research) {
-    phase('Research')
-    await run('research', 'researcher', researchPrompt(), STAGE, 'Research')
-    s.research = true; ranResearch = true
+  // ---- preflight (F-IP-P01..P05): the start state is the script's only source of item state ----
+  phase('Preflight')
+  let st = a.state
+  if (!st) {
+    const pre = await call('preflight', 'preflight', preflightPrompt(), PREFLIGHT, 'Preflight')
+    if (!pre) return early('agent died')
+    if (pre.exitCode !== 0) return early(`command exited ${pre.exitCode}`)
+    try { st = JSON.parse(pre.stdout) } catch (e) { return early('stdout is not JSON') }
   }
-  await gate('research', 'researcher', ranResearch, recorded)
-  if (a.until === 'research') throw stop('review', { stage: 'research-review', reviewFile: `${dir()}/research.md` })
+  const bad = stateProblem(st)
+  if (bad) return early(bad)
+  if (!st.start.claimed) return early('not claimed')
 
-  // ---- explore ----
-  if (!s.context) {
+  KEY = st.id
+  out.key = KEY
+  out.workDir = dir()
+  out.heldClaim = true
+  const before = st.start['claimed-by-before']
+  if (typeof before === 'string' && before && before !== handle()) out.takenOverFrom = before
+  if (Array.isArray(st.problems) && st.problems.length) throw stop('blocked', { reason: `work directory: ${st.problems[0]}` })
+  if (!st.start.bindings.exists) throw stop('blocked', { reason: 'no .anthill/task-loop/bindings.md' })
+
+  const sp = st.start.placement
+  const recorded = st.stage || ''
+  const slots = {}
+  for (const n of SLOT_NAMES) slots[n] = st.slots[n].filled
+  slots.testReport = slots['test-report']
+  const tr = st.slots['test-report']
+  const storedResult = !tr.filled ? 'none' : (tr.result === 'pass' || tr.result === 'fail') ? tr.result : 'error'   // unknown reads as error (F-IP-P05)
+  const P = { research: st.plan.research, spec: st.plan.spec, test: [...st.plan.test] }
+  let acceptance = st.acceptance
+  const G = { ...a.gates }
+  expectedBranch = sp.branch || ''
+  out.branch = expectedBranch
+  out.placement = { mode: a.placement.mode, branch: expectedBranch, path: a.placement.path || '' }
+  if (a.placement.mode === 'worktree' && !ignored) {
+    const root = trimSep(st.root)
+    if (!root) throw stop('blocked', { reason: 'preflight: worktree placement: root not reported' })
+    place = { root, repo: trimSep(sp.repo), checkout: a.placement.path, branch: a.placement.name }
+  }
+  out.plan = { ...P, decidedByRun: [] }
+
+  // ---- explore (F-IP-S01) ----
+  if (!slots.context) {
     phase('Explore')
     await run('explore', 'explorer', explorePrompt(), STAGE, 'Explore')
-    s.context = true
+    slots.context = true
   }
 
-  // ---- spec (full depth; brief was written at plan) ----
-  if (!s.spec) {
-    phase('Spec')
-    const depth = depthFor(a, s)
-    specRole = depth === 'full' ? 'spec-writer' : 'lead'   // 'lead' only when the plan call failed to write it
-    await run('spec', specRole, specPrompt(depth), STAGE, 'Spec')
-    s.spec = true; ranSpec = true
+  // ---- plan (F-IP-S02) ----
+  const resolved = { research: P.research !== '' || slots.research, spec: P.spec !== '' || slots.spec, test: P.test.length > 0 }
+  let ranSpec = false, specRole = 'spec-writer'
+  if (!resolved.research || !resolved.spec || !resolved.test || !acceptance) {
+    phase('Plan')
+    const undecided = ['research', 'spec', 'test'].filter(k => !resolved[k])
+    const researchRuns = P.research === 'needed' && !slots.research
+    const wantBrief = !slots.spec && a.until !== 'research' && (P.spec === '' || P.spec === 'brief') && !researchRuns
+    const pr = await run('plan', 'lead', leadStagePrompt(undecided, !acceptance, wantBrief, !resolved.research), PLAN, 'Plan')
+    if (undecided.includes('research') && typeof pr.research === 'string') P.research = pr.research
+    if (undecided.includes('spec') && typeof pr.spec === 'string') P.spec = pr.spec
+    if (undecided.includes('test') && Array.isArray(pr.test)) P.test = [...pr.test]
+    const decided = (Array.isArray(pr.decided) ? pr.decided : []).filter(k => undecided.includes(k))
+    for (const k of undecided)
+      if (k === 'test' ? P.test.length === 0 : (P[k] === '' && !slots[k]))
+        throw stop('blocked', { reason: `plan: ${k} still undecided` })
+    if (pr.wroteAcceptance) acceptance = true
+    if (pr.wroteBriefSpec && wantBrief) { slots.spec = true; ranSpec = true; specRole = 'lead' }
+    out.plan = { ...P, decidedByRun: decided }
+    // F-IP-L04: research the lead discovered is reviewed unless the launch named its own research gate
+    if (decided.includes('research') && P.research === 'needed' && !a.gatesResearchGiven) G.research = 'escalate'
   }
-  await gate('spec', specRole, ranSpec, recorded)
+  out.testModes = P.test
+  const tested = P.test.some(m => TESTED.includes(m))
+  out.path = tested ? 'tested' : 'trivial'
+
+  // ---- recipes and path-bound entries (F-IP-S03) ----
+  const recipes = Array.isArray(st.start.bindings.recipes) ? st.start.bindings.recipes : []
+  const missing = P.test.filter(m => TESTED.includes(m) && !recipes.includes(m))
+  if (missing.length) throw stop('blocked', { reason: `no test recipe for mode ${missing.join(', ')}` })
+  if (a.placement.mode === 'worktree' && !ignored) {
+    const bound = Array.isArray(st.start.bindings['path-bound']) ? st.start.bindings['path-bound'] : []
+    const hit = bound.find(b => b.section === 'build-gate' ||
+      (tested && (b.section === 'test-compile-gate' || P.test.some(m => TESTED.includes(m) && b.section === `recipe:${m}`))))
+    if (hit) throw stop('blocked', { reason: `worktree placement: ${hit.section} is path-bound: ${hit.value}` })
+  }
+
+  // ---- research (F-IP-S04) ----
+  if (a.until === 'research' && P.research === 'none' && !slots.research)
+    throw stop('blocked', { reason: `until research: the item's plan says research none` })
+  let ranResearch = false
+  if (P.research === 'needed' && !slots.research) {
+    phase('Research')
+    await run('research', 'researcher', researchPrompt(), STAGE, 'Research')
+    slots.research = true; ranResearch = true
+  }
+  await gate('research', 'researcher', ranResearch, recorded, G)
+  if (a.until === 'research') throw stop('review', { stage: 'research-review', reviewFile: `${dir()}/research.md` })
+
+  // ---- spec (F-IP-S05): brief written in the plan call is already filled ----
+  if (!slots.spec) {
+    phase('Spec')
+    const depth = P.spec === 'full' ? 'full' : 'brief'
+    specRole = depth === 'full' ? 'spec-writer' : 'lead'
+    await run('spec', specRole, specPrompt(depth), STAGE, 'Spec')
+    slots.spec = true; ranSpec = true
+  }
+  await gate('spec', specRole, ranSpec, recorded, G)
   if (a.until === 'spec') throw stop('review', { stage: 'spec-review', reviewFile: `${dir()}/spec.md` })
 
-  // ---- implement (delivers on the trivial path) ----
-  const implDelivers = !tested && a.until === 'end'
-  if (!s.api) {
+  // ---- placement (F-IP-P04, rows reached at implement) ----
+  if (!sp.ok) throw stop('blocked', { reason: sp.reason })
+  if (a.placementGiven && sp.mode !== a.placement.mode)
+    throw stop('blocked', { reason: `placement mismatch: start state has mode ${sp.mode}, launch has ${a.placement.mode}` })
+
+  // ---- implement (supplies evidence.md on the trivial path; the controller delivers) ----
+  const implEvidence = !tested && a.until === 'end'
+  if (!slots.api) {
     phase('Implement')
-    const impl = await run('implement', 'implementer', implementPrompt(null, implDelivers), IMPLEMENT, 'Implement')
+    const impl = await implementStage(null, implEvidence ? 'new' : null, 'Implement')
     out.evidence.build = { by: 'implementer', ...impl.buildGate }
-    s.api = true
-    if (implDelivers) return delivered(impl, 'implementer')
+    slots.api = true
+    if (implEvidence) return delivered(impl, 'implementer')
   }
   if (a.until === 'implement') throw stop('review', { stage: 'implement', reviewFile: `${dir()}/api.md` })
   if (!tested) {                                            // api filled by an earlier launch (F-TL-D05)
     phase('Deliver')
-    const d = await run('deliver', 'implementer', deliverOnlyPrompt('implementer'), IMPLEMENT, 'Deliver')
+    const d = await run('implement', 'implementer', implementPrompt(null, 'resume'), IMPLEMENT, 'Deliver')
     out.evidence.build = { by: 'implementer', ...d.buildGate }
     return delivered(d, 'implementer')
   }
 
-  // ---- tests (the runner delivers on pass) ----
+  // ---- tests (the runner supplies evidence.md on pass; the controller delivers) ----
   phase('Test')
-  if (!s.tests) {
-    const wt = await run('write-tests', 'test-writer', writeTestsPrompt(null), WRITE_TESTS, 'Test')
+  if (!slots.tests) {
+    const wt = await run('write-tests', 'test-writer', writeTestsPrompt(null, null, out.brokenTests), WRITE_TESTS, 'Test')
     out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
-    s.tests = true
+    slots.tests = true
   }
-  if (s.testReport && plan.testReportResult === 'pass') {    // passed in an earlier launch (F-TL-D05)
+  // F-IP-R02: a stored report is read by its result; error or unparseable reruns the tests
+  if (storedResult === 'pass') {
     phase('Deliver')
     return delivered(await runTests('from-report'), 'test-runner')
   }
-  let report = s.testReport ? { result: plan.testReportResult, fromDisk: true } : await runTests('on-pass')
+  let report = storedResult === 'fail' ? { result: 'fail', fromDisk: true } : await runTests('on-pass')
   while (report.result !== 'pass') {
     if (out.fixRounds >= MAX_FIX_ROUNDS)
       throw stop('escalate', { reason: `tests still failing after ${MAX_FIX_ROUNDS} fix rounds`,
                                escalation: fixLoopEscalation(report) })
+    if (report.result === 'error')                           // the run could not execute: environment, no classify
+      throw stop('blocked', { reason: 'run-tests environment: the test run could not execute (Result: error)' })
     const c = await call('classify', 'lead', classifyPrompt(), CLASSIFY, 'Test')
     if (!c) throw stop('blocked', { reason: 'classify: agent died' })
+    classifications.push(c)
     if (c.cause === 'environment') throw stop('blocked', { reason: `run-tests environment: ${c.rationale}` })
     if (c.cause === 'unclear') throw stop('escalate', { reason: 'test failure cause unclear', escalation: classifyEscalation(c) })
     out.fixRounds += 1
     if (c.cause === 'product-bug') {
-      const impl = await run('implement', 'implementer', implementPrompt(c, false), IMPLEMENT, 'Test')
-      out.evidence.build = { by: 'implementer', ...impl.buildGate }
+      out.brokenTests = []
+      out.continuations = 0
+      const impl = await implementStage(c, false, 'Test', true)
+      if (impl.status === 'misrouted') {
+        out.fixRounds += 1                                   // the reroute is a fix round
+        const wt = await run('write-tests', 'test-writer', writeTestsPrompt(c, impl.reason), WRITE_TESTS, 'Test')
+        out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
+      } else {
+        out.evidence.build = { by: 'implementer', ...impl.buildGate }
+        if (out.brokenTests.length) {                          // compile repair of exactly those test files
+          const wt = await run('write-tests', 'test-writer', writeTestsPrompt(null, null, out.brokenTests), WRITE_TESTS, 'Test')
+          out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
+        }
+      }
     } else {
       const wt = await run('write-tests', 'test-writer', writeTestsPrompt(c), WRITE_TESTS, 'Test')
       out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
@@ -1117,18 +1151,21 @@ try {
 
 Notes on the script:
 
-- `planPrompt`, `researchPrompt`, `explorePrompt`, `specPrompt`,
+- `preflightPrompt`, `leadStagePrompt(undecided, needAcceptance, wantBrief,
+  researchUndecided)`, `researchPrompt`, `explorePrompt`, `specPrompt`,
   `implementPrompt(classification, evidence)`, `writeTestsPrompt`,
-  `runTestsPrompt(mode)` (`on-pass` | `from-report`),
-  `classifyPrompt`, `reviewPrompt`, `revisePrompt`, `fixLoopEscalation`,
-  `classifyEscalation` are plain string builders. Each prompt states: the
-  key, the handle, the work directory, the stage name to record, the slot
-  paths to read (re-read with `anthill backlog work <KEY> --json`), the
-  `EVIDENCE: yes|no` line for the implementer, the `MODE` line for the runner, and for fix rounds
-  the lead's `instructions`. No prompt restates a role contract.
-- `planPrompt(a)` carries the resolved `specDepth`, `until` and the rule of
-  F-TL-P02, so the lead writes the brief spec only when the spec slot is
-  empty, the depth resolves to `brief` and `until` is not `research`.
+  `runTestsPrompt(mode)` (`on-pass` | `from-report`), `classifyPrompt`,
+  `reviewPrompt`, `revisePrompt`, `fixLoopEscalation`, `classifyEscalation` are
+  plain string builders. Each prompt states: the key, the handle, the work
+  directory, the stage name to record, the slot paths to read (re-read with
+  `anthill backlog work <KEY> --json`), the `EVIDENCE: yes|no` line for the
+  implementer, the `MODE` line for the runner, and for fix rounds the lead's
+  `instructions`. The preflight prompt is the exact command line. No prompt
+  restates a role contract.
+- `leadStagePrompt` carries `UNDECIDED` (the unresolved fields), `ACCEPTANCE`
+  (`missing` or `present`), `UNTIL` and the `BRIEF SPEC` line. When research
+  is itself undecided the brief-spec line is conditional: write it if the
+  lead decides spec `brief` and research `none`.
 - The implementer prompt never contains a test command or a recipe name
   (F-TL-F05); the test-writer prompt never names implementation files beyond
   what `api.md` lists.
@@ -1148,67 +1185,54 @@ Notes on the script:
   fix round survives.
 - `facts()` carries `PLACEMENT` in every mode, `CHECKOUT` in every mode that
   has a checkout (`placement.checkout` in `current` and `branch`), and `ROOT`,
-  `REPO` and `BRANCH` in worktree mode; the plan prompt carries `CHECKOUT` in
-  `current` and `branch` modes. The prompt builders name the work
+  `REPO` and `BRANCH` in worktree mode. The prompt builders name the work
   directory under `ROOT` in worktree mode; `workDir`, `reviewFile`, the
   escalation contexts and the deliver argv stay relative to the
   installation root, where the controller runs (F-TL-L08).
 
 ### 3.13 The plan stage contract (lead)
 
-The plan prompt instructs, in order:
+The plan stage is the lead's `plan` call (F-IP-S02; full contract in
+`spec-item-plan.md` §4.4). The lead runs on `loop-thinker`, model `sonnet`,
+effort `medium`. The plan prompt names the undecided fields, whether
+acceptance is missing, `until`, and whether the brief spec is part of the call.
+The lead runs no git command and no `anthill` verb beyond `stage`, `show`,
+`work` and `plan`. In order:
 
-1. `anthill backlog work <KEY> --init --json` — creates the work directory,
-   prints item status, stage, claimant, `verify` and slot state. Report the
-   claimant as `claimedByBefore` and the stage as read, before any write.
-2. Claim: unless the item is already `in-progress` claimed by
-   `task-loop:<KEY>` (a relaunch), run
-   `anthill backlog claim <KEY> --by task-loop:<KEY>`. The claim succeeds
-   from any status and takes over any held claim, logging the takeover
-   (`anthill-cli/docs/BACKLOG_V2_SPEC.md:134`, `:148-170`); deciding whether
-   taking it over is right is the controller's, before launch (`delegate`
-   step 1). `claimed: true` once held; a failing claim command → `claimed:
-   false`, `reason` = the CLI message, and stop.
-3. `anthill backlog stage <KEY> plan --by task-loop:<KEY>` — only when the
-   recorded stage is empty or `plan`; a recorded `research-review`,
-   `spec-review` or other stage is left in place so the script can read it
-   (F-TL-G01, G03).
-4. Copy each `slots.<name>.filled` boolean and `slots.test-report.result`
-   from the JSON into the schema — copied, never inferred (F-TL-I06).
-5. Read the item (`anthill backlog show <KEY>`), `instructions.md` when
-   filled, and `.anthill/task-loop/bindings.md`; classify the test modes
-   (F-TL-T01); list in `missingRecipes` each tested mode bindings has no
-   recipe for; set `needsResearch` when the item states open questions that
-   no slot answers.
-5a. Placement: the prompt's `PLACEMENT` line. When `until` is `research` or
-   `spec`, skip this step and return `branch`, `root` and `repo` as `''`.
-   `mode=current`: run `git branch --show-current` and return it as
-   `branch`. `mode=branch`: run `git branch --show-current`; return `name`
-   as `branch` only when the current branch equals it, else status
-   `blocked` with reason `placement mismatch: expected <name>, found
-   <current>`. `mode=worktree name=<name> path=<path>`: run
-   `git -C '<path>' rev-parse --show-toplevel` and
-   `git -C '<path>' branch --show-current`; the toplevel must be the same
-   directory as `path` and the branch must equal `name`, else `blocked`
-   with `placement mismatch: expected worktree <path> on <name>, found
-   <toplevel or the git error> on <current>`. `repo` is the path on the
-   first `worktree` line of `git -C '<path>' worktree list --porcelain`;
-   when it is the same directory as `path`: `blocked` with `placement
-   mismatch: <path> is the main checkout, not a linked worktree`. `root` is
-   the `root` field of step 1's JSON when it has one, else
-   `git rev-parse --show-toplevel` run without cd; without a `.anthill/`
-   directory there: `blocked` with `placement mismatch: no .anthill/ at
-   <root>`. Directories compare ignoring separator style, a trailing
-   separator and drive-letter case. Return `name` as `branch`, plus `root`
-   and `repo`. Then the path-bound check (F-TL-L09). In every other case
-   return `root` and `repo` as `''`. Never create, remove or switch a
-   branch or a worktree.
-6. Brief spec: when the spec slot is empty, the depth resolves to `brief`
-   (F-TL-P02, from the copied booleans and the prompt's `specDepth`) and
-   `until` is not `research`, record `anthill backlog stage <KEY> spec
-   --by task-loop:<KEY>` and write `spec.md` at depth `brief` (F-TL-W14) from
-   the item and `instructions.md`; set `wroteBriefSpec: true`. Otherwise
-   `false`.
+1. `anthill backlog stage <KEY> plan --by task-loop:<KEY>`.
+2. Read the item (`anthill backlog show <KEY>`), the slot paths from
+   `anthill backlog work <KEY> --json`, `context.md`, `instructions.md` and
+   `requirements.md` when filled, and `.anthill/task-loop/bindings.md`.
+3. Actionable? When the description does not say what to change, return
+   `blocked` with reason `not actionable: <what is missing>` and write nothing.
+4. Decide each undecided field named in the prompt, and only those:
+   `research` (`needed` when a question that decides the design has no answer
+   in the item, the slots or the code and evidence can settle it; otherwise
+   `none`; a question only the user can decide is an `escalate`, not
+   research); `spec` (`full` when research is `needed` or present, or
+   `requirements.md` is filled, or the change adds or alters a public
+   interface or data shape, or spans more than three files or more than one
+   wave; else `brief`); `test` (the modes the item's `verify` and
+   `## Acceptance` call for, F-TL-T01).
+5. Acceptance (only when the prompt says it is missing): write 2–6
+   observable, checkable outcomes derived from the description to
+   `<work dir>/acceptance-draft.md`.
+6. Write the plan entry (at most 20 lines: `Approach:`, `Look at:`,
+   `Validation:`, `Open questions:`) to `<work dir>/plan-entry.md`.
+7. Persist in one command: `anthill backlog plan <KEY> [--research …]
+   [--spec …] [--test …] --plan-file … [--acceptance-file …] --by
+   task-loop:<KEY> --json`. The lead never passes `--force` or `--clear`;
+   exit 5 (a field was decided meanwhile) means it reads the item again and
+   returns the values it holds.
+8. Brief spec (only when the prompt says so and the decisions make it apply):
+   `anthill backlog stage <KEY> spec --by task-loop:<KEY>`, then `spec.md` at
+   depth `brief` (F-TL-W14).
+
+Return: `{ status: 'ok' | 'blocked' | 'escalate', reason, escalation?,
+research, spec, test, decided, wroteAcceptance, wroteBriefSpec }` (§3.10). The
+script writes nothing the lead decided before launch (F-IP-I02): it takes
+only the undecided fields from the return, and blocks `plan: <field> still
+undecided` when one is still empty.
 
 ---
 
@@ -1289,6 +1313,7 @@ costs (§1.4); roles decide what it may do and what it must return.
 
 | Role | Type | Model | Effort |
 |---|---|---|---|
+| `preflight` | `loop-thinker` | haiku | low |
 | `lead` | `loop-thinker` | sonnet | medium |
 | `researcher` | `loop-researcher` | opus | high |
 | `explorer` | `explorer` | haiku | low |
@@ -1325,7 +1350,7 @@ forbidden step (F-TL-F05: the implementer receives no test command).
     prompt gives the key, the handle `task-loop:<KEY>`, the work directory
     and the stage name.
   - First command: `anthill backlog stage <KEY> <stage> --by task-loop:<KEY>`
-    (lead at plan: see §3.13).
+    (a lead classifying or reviewing runs no stage command).
   - Read inputs through `anthill backlog work <KEY> --json`: use each slot's
     `path`; never open `*.attach` files.
   - Write only the files your contract names. Run no `anthill backlog` verb
@@ -1359,7 +1384,8 @@ The contracts, by role (the column "Backlog verbs" lists verbs beyond
 
 | Role | Writes | Backlog verbs |
 |---|---|---|
-| `lead` | `spec.md` (brief) | `claim` (plan) |
+| `preflight` | nothing | — (runs only the command its prompt gives) |
+| `lead` | `plan-entry.md`, `acceptance-draft.md`, `spec.md` (brief) | `plan` (plan stage) |
 | `researcher` | `research.md` | — |
 | `explorer` | `context.md` | — |
 | `spec-writer` | `spec.md` (full) | — |
@@ -1367,6 +1393,12 @@ The contracts, by role (the column "Backlog verbs" lists verbs beyond
 | `implementer` | code, `api.md`; `evidence.md` (trivial path) | — |
 | `test-writer` | test files, `tests.md` | — |
 | `test-runner` | `test-report.md`, `evidence.md` | — |
+
+**preflight** — the relay of one command.
+- Runs the exact command line its prompt gives (`anthill backlog work <KEY>
+  --start [placement flags] --json`) once and returns `exitCode` and `stdout`
+  copied character for character (F-IP-P02).
+- Must not: edit any file, run any other command, interpret the output.
 
 **lead** — the loop's judgement.
 - Plan: §3.13, including the brief spec in the same call (`spec.md` at depth
@@ -1380,8 +1412,9 @@ The contracts, by role (the column "Backlog verbs" lists verbs beyond
   changes, otherwise `product-bug`; never route it to the test-writer
   (F-TL-F06).
 - Allowed evidence: CLI output it relays.
-- Must not: edit code or tests, write any file but `spec.md` at depth
-  `brief`, run builds or tests, deliver.
+- Must not: edit code or tests, write any file but `plan-entry.md`,
+  `acceptance-draft.md` and `spec.md` at depth `brief`, pass `--force` or
+  `--clear`, change a decided field, run builds or tests, deliver.
 
 **researcher** — answers open questions.
 - Reads the item, `instructions.md`, `requirements.md`; investigates code,
@@ -1423,7 +1456,10 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
   `git -C '<CHECKOUT>' branch --show-current`), which must equal the
   `EXPECTED BRANCH` in its prompt (F-TL-L07), else it returns `blocked`
   `placement mismatch: expected <x>, found <y>`. It never creates, checks out
-  or switches a branch; the contract names no branch. It implements; runs the
+  or switches a branch; the contract names no branch. Then it runs `git log
+  --oneline --grep '^<KEY>:'` (inside `CHECKOUT` when the prompt has one) and
+  treats the listed commits as work already done: it reads what they changed
+  and implements only what the spec still lacks (F-IP-R03). It implements; runs the
   build gate from bindings until it passes; commits path-scoped with the key
   in the message per the bindings "Branch and commit policy" (commit
   conventions); writes `api.md` (F-TL-W16) last. It returns the branch it
@@ -1479,7 +1515,9 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
   failing acceptance check makes the Result fail.
 - With its own `Result: pass`: writes `evidence.md` per F-TL-D02 —
   `evidence.md` with `Path: tested`, the `## Build gate` section of `api.md`,
-  the `## Compile gate` section of `tests.md`, its own `Result` line and
+  the `## Compile gate` section of `tests.md`, a `## Tests (test-writer,
+  tests.md)` section holding the `Cases`, `Files` and `Recipe` sections of
+  `tests.md` copied verbatim (F-IP-E01), its own `Result` line and
   `## Runs`, its `## Acceptance checks`, and the commits from both.
   `MODE: from-report` (F-TL-D05): read the passing `test-report.md`, copy its
   `## Acceptance checks` into `evidence.md` and `acceptanceChecks`; run

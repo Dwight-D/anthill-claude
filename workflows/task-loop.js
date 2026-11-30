@@ -1,14 +1,14 @@
 export const meta = {
   name: 'task-loop',
-  description: 'Carry one backlog item through plan, research, explore, spec, implement, write-tests and run-tests to delivery, one role agent per stage',
-  whenToUse: 'Launched by the delegate skill with {key, preset, ...}; never by hand-written briefs',
+  description: 'Carry one backlog item through preflight, explore, plan, research, spec, implement, write-tests and run-tests to delivery, one role agent per stage',
+  whenToUse: 'Launched by the delegate skill with {key, state, preset, ...}; never by hand-written briefs',
   phases: [
-    { title: 'Plan' }, { title: 'Research' }, { title: 'Explore' }, { title: 'Spec' },
+    { title: 'Preflight' }, { title: 'Explore' }, { title: 'Plan' }, { title: 'Research' }, { title: 'Spec' },
     { title: 'Implement' }, { title: 'Test' }, { title: 'Deliver' },
   ],
 }
 
-// Spec: anthill-claude/docs/specs/spec-task-loop.md (section 3.12 is the control flow, section 4.3 the role contracts).
+// Spec: anthill-claude/docs/specs/spec-item-plan.md (route, preflight, plan stage) and spec-task-loop.md (section 3.12 is the control flow, section 4.3 the role contracts).
 
 // ---- schemas (spec 3.10) ----
 const STR = { type: 'string' }
@@ -26,27 +26,23 @@ const TEST_MODES = ['none', 'build', 'manual', 'unit', 'http', 'unity-play', 'ui
 const STAGES = ['plan', 'research', 'research-review', 'explore', 'spec', 'spec-review',
   'implement', 'write-tests', 'run-tests', 'deliver', 'escalated']
 
-const PLAN = { type: 'object',
-  required: ['status', 'reason', 'claimed', 'item', 'slots', 'testReportResult', 'testModes',
-             'needsResearch', 'missingRecipes', 'wroteBriefSpec', 'branch', 'root', 'repo'],
+// F-IP-P02: the preflight agent relays the CLI's exit code and standard output
+const PREFLIGHT = { type: 'object', required: ['exitCode', 'stdout'],
+  properties: { exitCode: { type: 'integer' }, stdout: STR } }
+const SLOT_NAMES = ['instructions', 'requirements', 'research', 'context', 'spec', 'api', 'tests', 'test-report']
+
+// F-IP-S02: the lead's plan-stage return (spec-item-plan.md 4.4)
+const PLAN = { type: 'object', required: ['status', 'reason'],
   properties: {
-    status: { enum: ['ok', 'blocked'] },
+    status: { enum: ['ok', 'blocked', 'escalate'] },
     reason: STR,
-    claimed: BOOL,
-    item: { type: 'object', required: ['id', 'status', 'stage', 'claimedByBefore'],
-      properties: { id: STR, status: STR, stage: { enum: [...STAGES, ''] }, claimedByBefore: STR } },
-    slots: { type: 'object',
-      required: ['research', 'requirements', 'instructions', 'context', 'spec', 'api', 'tests', 'testReport'],
-      properties: { research: BOOL, requirements: BOOL, instructions: BOOL, context: BOOL,
-                    spec: BOOL, api: BOOL, tests: BOOL, testReport: BOOL } },
-    testReportResult: { enum: ['pass', 'fail', 'error', 'none'] },
-    testModes: { type: 'array', minItems: 1, items: { enum: TEST_MODES } },
-    needsResearch: BOOL,
-    missingRecipes: { type: 'array', items: { enum: TEST_MODES } },
+    escalation: ESCALATION,
+    research: STR,                                              // the item's values after the plan command
+    spec: STR,
+    test: { type: 'array', items: { enum: TEST_MODES } },
+    decided: { type: 'array', items: { enum: ['research', 'spec', 'test'] } },   // the fields this call wrote
+    wroteAcceptance: BOOL,
     wroteBriefSpec: BOOL,
-    branch: STR,
-    root: STR,    // worktree placement: the installation root; '' otherwise
-    repo: STR,    // worktree placement: the main checkout; '' otherwise
   } }
 
 const STAGE = { type: 'object', required: ['status', 'reason', 'summary'],
@@ -84,17 +80,18 @@ const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instruction
                 rationale: STR, instructions: STR } }
 
 // ---- presets, roles, args ----
-const PRESETS = {
-  build:    { until: 'end',      research: 'never',  specDepth: 'auto', gates: { research: 'none',     spec: 'none' } },
-  spec:     { until: 'spec',     research: 'never',  specDepth: 'full', gates: { research: 'escalate', spec: 'escalate' } },
-  research: { until: 'research', research: 'always', specDepth: 'auto', gates: { research: 'escalate', spec: 'escalate' } },
-  full:     { until: 'end',      research: 'lead',   specDepth: 'full', gates: { research: 'agent',    spec: 'agent' } },
+const PRESETS = {                                  // F-IP-L01: shorthand for until and gates
+  build:    { until: 'end',      gates: { research: 'none',     spec: 'none' } },
+  spec:     { until: 'spec',     gates: { research: 'escalate', spec: 'escalate' } },
+  research: { until: 'research', gates: { research: 'escalate', spec: 'escalate' } },
+  full:     { until: 'end',      gates: { research: 'agent',    spec: 'agent' } },
 }
 const TESTED = ['unit', 'http', 'unity-play', 'ui-flow']
 const MAX_FIX_ROUNDS = 2
 const MAX_CONTINUATIONS = 2
 const COMMITTING = ['implement', 'write-tests', 'run-tests', 'deliver']
 const ROLES = {
+  preflight:     { type: 'loop-thinker',    model: 'haiku',  effort: 'low' },
   lead:          { type: 'loop-thinker',    model: 'sonnet', effort: 'medium' },
   researcher:    { type: 'loop-researcher', model: 'opus',   effort: 'high' },
   explorer:      { type: 'explorer',        model: 'haiku',  effort: 'low' },
@@ -110,14 +107,14 @@ function resolveArgs(raw) {
   const preset = r.preset || 'build'
   const p = PRESETS[preset]
   if (!p) return { error: `unknown preset ${preset}` }
+  for (const k of ['specDepth', 'research'])             // F-IP-L02: route decisions live on the item
+    if (r[k] !== undefined) return { error: `${k} is a plan field of the item, not a launch argument` }
   if (typeof r.key !== 'string' || !r.key) return { error: 'missing key' }
   const until = r.until || p.until
   if (!['research', 'spec', 'implement', 'end'].includes(until)) return { error: `bad until ${until}` }
   const gates = { ...p.gates, ...(r.gates || {}) }
   for (const g of ['research', 'spec'])
     if (!['none', 'agent', 'escalate'].includes(gates[g])) return { error: `bad gate ${g}=${gates[g]}` }
-  const specDepth = r.specDepth || p.specDepth
-  if (!['auto', 'full', 'brief'].includes(specDepth)) return { error: `bad specDepth ${specDepth}` }
   const roles = {}
   for (const k of Object.keys(ROLES)) roles[k] = { ...ROLES[k] }
   for (const [field, arg, allowed] of [['model', 'models', null], ['effort', 'efforts', ['low', 'medium', 'high', 'xhigh', 'max']]]) {
@@ -133,7 +130,14 @@ function resolveArgs(raw) {
   }
   const placement = resolvePlacement(r.placement)
   if (placement.error) return { error: placement.error }
-  return { key: r.key, preset, until, gates, specDepth, research: p.research, roles, placement: placement.value }
+  let state = null
+  if (r.state !== undefined && r.state !== null) {
+    if (typeof r.state !== 'object' || Array.isArray(r.state)) return { error: 'state must be an object' }
+    state = r.state
+  }
+  return { key: r.key, preset, until, gates, roles, placement: placement.value, state,
+           gatesResearchGiven: !!(r.gates && r.gates.research !== undefined),
+           placementGiven: r.placement !== undefined && r.placement !== null }
 }
 
 // Placement: where the run commits. Prepared by the controller; roles only verify it.
@@ -173,8 +177,23 @@ function resolvePlacement(raw) {
   return v.error ? { error: v.error } : { value: v }
 }
 
-// Spec depth for an empty spec slot (F-TL-P02).
-const depthFor = (a, s) => a.specDepth !== 'auto' ? a.specDepth : ((s.requirements || s.research) ? 'full' : 'brief')
+// F-IP-P04: the start state's shape; returns what is wrong, or ''
+function stateProblem(st) {
+  const obj = v => v && typeof v === 'object' && !Array.isArray(v)
+  if (!obj(st)) return 'start state is not an object'
+  if (typeof st.id !== 'string' || !st.id) return 'start state has no id'
+  if (!obj(st.slots)) return 'start state has no slots'
+  for (const n of SLOT_NAMES)
+    if (!obj(st.slots[n]) || typeof st.slots[n].filled !== 'boolean') return `start state has no slot ${n}`
+  const p = st.plan
+  if (!obj(p) || typeof p.research !== 'string' || typeof p.spec !== 'string' || !Array.isArray(p.test)) return 'start state has no plan'
+  if (typeof st.acceptance !== 'boolean') return 'start state has no acceptance'
+  const s = st.start
+  if (!obj(s) || typeof s.claimed !== 'boolean') return 'start state has no start.claimed'
+  if (!obj(s.placement) || typeof s.placement.ok !== 'boolean') return 'start state has no start.placement'
+  if (!obj(s.bindings) || typeof s.bindings.exists !== 'boolean') return 'start state has no start.bindings'
+  return ''
+}
 
 const a = resolveArgs(args)
 if (a.error) return { outcome: 'blocked', key: args && args.key, reason: `bad args: ${a.error}`,
@@ -182,7 +201,7 @@ if (a.error) return { outcome: 'blocked', key: args && args.key, reason: `bad ar
 
 const ignored = a.until === 'research' || a.until === 'spec'   // runs that stop before implement ignore placement
 let KEY = a.key
-const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, testModes: [],
+const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, testModes: [], plan: { research: '', spec: '', test: [], decidedByRun: [] },
               stagesRun: [], agents: 0, fixRounds: 0, continuations: 0, brokenTests: [], deliveredBy: null, evidence: {}, commits: [], branch: '', placement: { mode: a.placement.mode, branch: '', path: a.placement.path || '' },
               followups: [], controllerCommands: [], heldClaim: false, takenOverFrom: '',
               workDir: `.anthill/backlog/work/${KEY}`,
@@ -190,7 +209,7 @@ const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, 
 const classifications = []
 let lastReport = null
 let expectedBranch = ''
-let place = null                     // worktree mode, after plan: { root, repo, checkout, branch }
+let place = null                     // worktree mode, after preflight: { root, repo, checkout, branch }
 const handle = () => `task-loop:${KEY}`
 const dir = () => `.anthill/backlog/work/${KEY}`
 const wdir = () => place ? `${place.root}/.anthill/backlog/work/${KEY}` : dir()
@@ -199,6 +218,8 @@ const checkoutDir = () => place ? place.checkout : (a.placement.checkout || '')
 const checkoutLine = () => checkoutDir() ? [`CHECKOUT: ${checkoutDir()}`] : []
 const placementLine = p => p.mode === 'branch' ? `mode=branch name=${p.name}`
   : p.mode === 'worktree' ? `mode=worktree name=${p.name} path=${p.path}` : 'mode=current'
+// F-IP-P04: a run that never held the claim ends blocked with no controller command
+const early = reason => ({ ...out, outcome: 'blocked', reason: `preflight: ${reason}`, heldClaim: false, stage: '', controllerCommands: [] })
 const STOP = Symbol('stop')
 const stop = (outcome, fields) => ({ [STOP]: true, outcome, ...fields })
 
@@ -280,8 +301,8 @@ function delivered(r, by) {
   return { ...out, outcome: 'delivered', stage: 'deliver' }
 }
 
-async function gate(which, producerRole, ranNow, recordedStage) {
-  const mode = a.gates[which]
+async function gate(which, producerRole, ranNow, recordedStage, gates) {
+  const mode = gates[which]
   const applies = ranNow || recordedStage === which                  // F-TL-G01
   if (!applies || recordedStage === `${which}-review` || mode === 'none') return   // F-TL-G02, G03
   if (mode === 'escalate')
@@ -304,72 +325,127 @@ async function runTests(mode) {
 }
 
 try {
-  // ---- plan (+ brief spec in the same call) ----
-  phase('Plan')
-  const plan = await call('plan', 'lead', planPrompt(a), PLAN, 'Plan')
-  if (!plan) return { ...out, outcome: 'blocked', reason: 'plan: agent died' }
-  KEY = plan.item.id || KEY
+  // ---- preflight (F-IP-P01..P05): the start state is the script's only source of item state ----
+  phase('Preflight')
+  let st = a.state
+  if (!st) {
+    const pre = await call('preflight', 'preflight', preflightPrompt(), PREFLIGHT, 'Preflight')
+    if (!pre) return early('agent died')
+    if (pre.exitCode !== 0) return early(`command exited ${pre.exitCode}`)
+    try { st = JSON.parse(pre.stdout) } catch (e) { return early('stdout is not JSON') }
+  }
+  const bad = stateProblem(st)
+  if (bad) return early(bad)
+  if (!st.start.claimed) return early('not claimed')
+
+  KEY = st.id
   out.key = KEY
   out.workDir = dir()
-  out.heldClaim = plan.claimed
-  if (plan.item.claimedByBefore && plan.item.claimedByBefore !== handle()) out.takenOverFrom = plan.item.claimedByBefore
-  if (!plan.claimed) return { ...out, outcome: 'blocked', reason: `plan: ${plan.reason}`, stage: plan.item.stage }
-  if (plan.status === 'blocked') throw stop('blocked', { reason: `plan: ${plan.reason}` })
-  if (plan.missingRecipes.length) throw stop('blocked', { reason: `no test recipe for mode ${plan.missingRecipes.join(', ')}` })
-  const s = plan.slots
-  const recorded = plan.item.stage
-  out.testModes = plan.testModes
-  expectedBranch = plan.branch || ''
-  out.branch = plan.branch || ''
-  out.placement = { mode: a.placement.mode, branch: plan.branch || '', path: a.placement.path || '' }
+  out.heldClaim = true
+  const before = st.start['claimed-by-before']
+  if (typeof before === 'string' && before && before !== handle()) out.takenOverFrom = before
+  if (Array.isArray(st.problems) && st.problems.length) throw stop('blocked', { reason: `work directory: ${st.problems[0]}` })
+  if (!st.start.bindings.exists) throw stop('blocked', { reason: 'no .anthill/task-loop/bindings.md' })
+
+  const sp = st.start.placement
+  const recorded = st.stage || ''
+  const slots = {}
+  for (const n of SLOT_NAMES) slots[n] = st.slots[n].filled
+  slots.testReport = slots['test-report']
+  const tr = st.slots['test-report']
+  const storedResult = !tr.filled ? 'none' : (tr.result === 'pass' || tr.result === 'fail') ? tr.result : 'error'   // unknown reads as error (F-IP-P05)
+  const P = { research: st.plan.research, spec: st.plan.spec, test: [...st.plan.test] }
+  let acceptance = st.acceptance
+  const G = { ...a.gates }
+  expectedBranch = sp.branch || ''
+  out.branch = expectedBranch
+  out.placement = { mode: a.placement.mode, branch: expectedBranch, path: a.placement.path || '' }
   if (a.placement.mode === 'worktree' && !ignored) {
-    if (plan.branch !== a.placement.name)
-      throw stop('blocked', { reason: `placement mismatch: expected ${a.placement.name}, found ${plan.branch || '(none)'}` })
-    const root = trimSep(plan.root), repo = trimSep(plan.repo)
-    if (!root || !repo) throw stop('blocked', { reason: 'plan: worktree placement: root or repo not reported' })
-    place = { root, repo, checkout: a.placement.path, branch: a.placement.name }
+    const root = trimSep(st.root)
+    if (!root) throw stop('blocked', { reason: 'preflight: worktree placement: root not reported' })
+    place = { root, repo: trimSep(sp.repo), checkout: a.placement.path, branch: a.placement.name }
   }
-  const tested = plan.testModes.some(m => TESTED.includes(m))
-  out.path = tested ? 'tested' : 'trivial'
-  let ranSpec = false, specRole = 'spec-writer'
-  if (!s.spec && plan.wroteBriefSpec) { s.spec = true; ranSpec = true; specRole = 'lead' }
+  out.plan = { ...P, decidedByRun: [] }
 
-  // ---- research ----
-  const wantResearch = a.research === 'always' || (a.research === 'lead' && plan.needsResearch)
-  let ranResearch = false
-  if (wantResearch && !s.research) {
-    phase('Research')
-    await run('research', 'researcher', researchPrompt(), STAGE, 'Research')
-    s.research = true; ranResearch = true
-  }
-  await gate('research', 'researcher', ranResearch, recorded)
-  if (a.until === 'research') throw stop('review', { stage: 'research-review', reviewFile: `${dir()}/research.md` })
-
-  // ---- explore ----
-  if (!s.context) {
+  // ---- explore (F-IP-S01) ----
+  if (!slots.context) {
     phase('Explore')
     await run('explore', 'explorer', explorePrompt(), STAGE, 'Explore')
-    s.context = true
+    slots.context = true
   }
 
-  // ---- spec (full depth; brief was written at plan) ----
-  if (!s.spec) {
-    phase('Spec')
-    const depth = depthFor(a, s)
-    specRole = depth === 'full' ? 'spec-writer' : 'lead'   // 'lead' only when the plan call failed to write it
-    await run('spec', specRole, specPrompt(depth), STAGE, 'Spec')
-    s.spec = true; ranSpec = true
+  // ---- plan (F-IP-S02) ----
+  const resolved = { research: P.research !== '' || slots.research, spec: P.spec !== '' || slots.spec, test: P.test.length > 0 }
+  let ranSpec = false, specRole = 'spec-writer'
+  if (!resolved.research || !resolved.spec || !resolved.test || !acceptance) {
+    phase('Plan')
+    const undecided = ['research', 'spec', 'test'].filter(k => !resolved[k])
+    const researchRuns = P.research === 'needed' && !slots.research
+    const wantBrief = !slots.spec && a.until !== 'research' && (P.spec === '' || P.spec === 'brief') && !researchRuns
+    const pr = await run('plan', 'lead', leadStagePrompt(undecided, !acceptance, wantBrief, !resolved.research), PLAN, 'Plan')
+    if (undecided.includes('research') && typeof pr.research === 'string') P.research = pr.research
+    if (undecided.includes('spec') && typeof pr.spec === 'string') P.spec = pr.spec
+    if (undecided.includes('test') && Array.isArray(pr.test)) P.test = [...pr.test]
+    const decided = (Array.isArray(pr.decided) ? pr.decided : []).filter(k => undecided.includes(k))
+    for (const k of undecided)
+      if (k === 'test' ? P.test.length === 0 : (P[k] === '' && !slots[k]))
+        throw stop('blocked', { reason: `plan: ${k} still undecided` })
+    if (pr.wroteAcceptance) acceptance = true
+    if (pr.wroteBriefSpec && wantBrief) { slots.spec = true; ranSpec = true; specRole = 'lead' }
+    out.plan = { ...P, decidedByRun: decided }
+    // F-IP-L04: research the lead discovered is reviewed unless the launch named its own research gate
+    if (decided.includes('research') && P.research === 'needed' && !a.gatesResearchGiven) G.research = 'escalate'
   }
-  await gate('spec', specRole, ranSpec, recorded)
+  out.testModes = P.test
+  const tested = P.test.some(m => TESTED.includes(m))
+  out.path = tested ? 'tested' : 'trivial'
+
+  // ---- recipes and path-bound entries (F-IP-S03) ----
+  const recipes = Array.isArray(st.start.bindings.recipes) ? st.start.bindings.recipes : []
+  const missing = P.test.filter(m => TESTED.includes(m) && !recipes.includes(m))
+  if (missing.length) throw stop('blocked', { reason: `no test recipe for mode ${missing.join(', ')}` })
+  if (a.placement.mode === 'worktree' && !ignored) {
+    const bound = Array.isArray(st.start.bindings['path-bound']) ? st.start.bindings['path-bound'] : []
+    const hit = bound.find(b => b.section === 'build-gate' ||
+      (tested && (b.section === 'test-compile-gate' || P.test.some(m => TESTED.includes(m) && b.section === `recipe:${m}`))))
+    if (hit) throw stop('blocked', { reason: `worktree placement: ${hit.section} is path-bound: ${hit.value}` })
+  }
+
+  // ---- research (F-IP-S04) ----
+  if (a.until === 'research' && P.research === 'none' && !slots.research)
+    throw stop('blocked', { reason: `until research: the item's plan says research none` })
+  let ranResearch = false
+  if (P.research === 'needed' && !slots.research) {
+    phase('Research')
+    await run('research', 'researcher', researchPrompt(), STAGE, 'Research')
+    slots.research = true; ranResearch = true
+  }
+  await gate('research', 'researcher', ranResearch, recorded, G)
+  if (a.until === 'research') throw stop('review', { stage: 'research-review', reviewFile: `${dir()}/research.md` })
+
+  // ---- spec (F-IP-S05): brief written in the plan call is already filled ----
+  if (!slots.spec) {
+    phase('Spec')
+    const depth = P.spec === 'full' ? 'full' : 'brief'
+    specRole = depth === 'full' ? 'spec-writer' : 'lead'
+    await run('spec', specRole, specPrompt(depth), STAGE, 'Spec')
+    slots.spec = true; ranSpec = true
+  }
+  await gate('spec', specRole, ranSpec, recorded, G)
   if (a.until === 'spec') throw stop('review', { stage: 'spec-review', reviewFile: `${dir()}/spec.md` })
+
+  // ---- placement (F-IP-P04, rows reached at implement) ----
+  if (!sp.ok) throw stop('blocked', { reason: sp.reason })
+  if (a.placementGiven && sp.mode !== a.placement.mode)
+    throw stop('blocked', { reason: `placement mismatch: start state has mode ${sp.mode}, launch has ${a.placement.mode}` })
 
   // ---- implement (supplies evidence.md on the trivial path; the controller delivers) ----
   const implEvidence = !tested && a.until === 'end'
-  if (!s.api) {
+  if (!slots.api) {
     phase('Implement')
     const impl = await implementStage(null, implEvidence ? 'new' : null, 'Implement')
     out.evidence.build = { by: 'implementer', ...impl.buildGate }
-    s.api = true
+    slots.api = true
     if (implEvidence) return delivered(impl, 'implementer')
   }
   if (a.until === 'implement') throw stop('review', { stage: 'implement', reviewFile: `${dir()}/api.md` })
@@ -382,17 +458,17 @@ try {
 
   // ---- tests (the runner supplies evidence.md on pass; the controller delivers) ----
   phase('Test')
-  if (!s.tests) {
+  if (!slots.tests) {
     const wt = await run('write-tests', 'test-writer', writeTestsPrompt(null, null, out.brokenTests), WRITE_TESTS, 'Test')
     out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
-    s.tests = true
+    slots.tests = true
   }
-  if (s.testReport && plan.testReportResult === 'pass') {    // passed in an earlier launch (F-TL-D05)
+  // F-IP-R02: a stored report is read by its result; error or unparseable reruns the tests
+  if (storedResult === 'pass') {
     phase('Deliver')
     return delivered(await runTests('from-report'), 'test-runner')
   }
-  const fromDisk = s.testReport && (plan.testReportResult === 'fail' || plan.testReportResult === 'error')
-  let report = fromDisk ? { result: plan.testReportResult, fromDisk: true } : await runTests('on-pass')
+  let report = storedResult === 'fail' ? { result: 'fail', fromDisk: true } : await runTests('on-pass')
   while (report.result !== 'pass') {
     if (out.fixRounds >= MAX_FIX_ROUNDS)
       throw stop('escalate', { reason: `tests still failing after ${MAX_FIX_ROUNDS} fix rounds`,
@@ -458,18 +534,28 @@ function facts(stage, extra, noStageCommand) {
   ].join('\n')
 }
 
-function planPrompt(args) {
-  return [
-    `KEY: ${KEY}`,
-    `HANDLE: ${handle()}`,
-    `WORK DIRECTORY: ${dir()}`,
-    `STAGE: plan`,
-    `PLACEMENT: ${placementLine(args.placement)}`,
-    ...(args.placement.mode === 'worktree' ? [] : checkoutLine()),
-    `RESOLVED ARGUMENTS: preset=${args.preset} until=${args.until} specDepth=${args.specDepth} research=${args.research} gates.research=${args.gates.research} gates.spec=${args.gates.spec}`,
-    `Spec depth rule for an empty spec slot: specDepth auto -> full when the requirements or research slot is filled, else brief; specDepth full or brief forces that depth. Write the brief spec only when the spec slot is empty, the depth resolves to brief and until is not research.`,
-    `Follow your plan contract in order: work --init --json, claim, stage plan, copy the slot state, read the item and instructions and bindings, classify the test modes, then the brief spec.`,
-  ].join('\n')
+function preflightPrompt() {
+  const p = a.placement
+  const q = v => `'${v}'`
+  const co = p.checkout ? ` --checkout ${q(p.checkout)}` : ''
+  const flags = (ignored || !a.placementGiven) ? ''                                 // F-IP-P03: research and spec runs pass no placement flag
+    : p.mode === 'current' ? ` --placement current${co}`
+    : p.mode === 'branch' ? ` --placement branch --branch ${p.name}${co}`
+    : ` --placement worktree --branch ${p.name} --worktree ${q(p.path)}`
+  return `anthill backlog work ${KEY} --start${flags} --json`
+}
+
+function leadStagePrompt(undecided, needAcceptance, wantBrief, researchUndecided) {
+  return facts('plan', [
+    `UNDECIDED: ${undecided.length ? undecided.join(', ') : 'none'}`,
+    `ACCEPTANCE: ${needAcceptance ? 'missing, draft it' : 'present'}`,
+    `UNTIL: ${a.until}`,
+    wantBrief
+      ? (researchUndecided
+        ? `BRIEF SPEC: part of this call; write the brief spec if you decide \`brief\` and \`none\``
+        : `BRIEF SPEC: part of this call; write the brief spec if you decide \`brief\`, or the item's spec is brief`)
+      : `BRIEF SPEC: not part of this call`,
+  ])
 }
 
 function researchPrompt() {
@@ -579,7 +665,7 @@ function classifyEscalation(c) {
 
 function roleContract(role) {
   const frame = `You are one stage of the Anthill task loop for one backlog item. Your prompt gives the key, the handle task-loop:<KEY>, the work directory and the stage name.
-- First command: \`anthill backlog stage <KEY> <stage> --by task-loop:<KEY>\` (the lead at plan: see the plan contract; a lead classifying or reviewing runs no stage command).
+- First command: \`anthill backlog stage <KEY> <stage> --by task-loop:<KEY>\` (a lead classifying or reviewing runs no stage command).
 - Read inputs through \`anthill backlog work <KEY> --json\`: use each slot's \`path\`. Never open \`*.attach\` files.
 - Write only the files your contract names. Run no \`anthill backlog\` verb except \`work\`, \`show\`, \`stage\` and those your contract names. \`block\`, \`close\`, \`release\` and \`approve\` are never yours: a hard stop is a \`blocked\` return, and the controller records it.
 - Read instructions.md when its slot is filled.
@@ -587,19 +673,27 @@ function roleContract(role) {
 - Never contact the user, never spawn agents, never launch workflows.
 - Return only the structured result. Use \`blocked\` with a reason when you cannot proceed. Use \`escalate\` with the full escalation body (question, context, options with trade-offs, recommendation) when a decision is beyond your authority.`
   const contracts = {
+    preflight: `ROLE: preflight. You relay one command's result and decide nothing.
+Run the exact command line your prompt gives, once, from the current working directory, with no change. Return exitCode (the command's exit code) and stdout (its standard output copied character for character, with no edit, trim, summary or wrapping). Run nothing else.
+Must not: edit any file, run any other command, interpret the output.`,
     lead: `ROLE: lead. You carry the loop's judgement.
-PLAN (your prompt's STAGE is plan), in this order:
-1. \`anthill backlog work <KEY> --init --json\`: creates the work directory and prints the item's status, stage, claimant, verify and slot state. Report the claimant as item.claimedByBefore and the stage as read, before any write.
-2. Claim: unless the item is already in-progress claimed by task-loop:<KEY> (a relaunch), run \`anthill backlog claim <KEY> --by task-loop:<KEY>\`. The claim succeeds from any status and takes over any held claim. Set claimed true once held. If the claim command fails: claimed false, reason = the CLI message, status blocked, and stop.
-3. \`anthill backlog stage <KEY> plan --by task-loop:<KEY>\`, only when the recorded stage is empty or plan. A recorded research-review, spec-review or other stage stays in place.
-4. Copy each slots.<name>.filled boolean and the test-report result from the JSON into the schema. Copy, never infer.
-5. Read the item (\`anthill backlog show <KEY>\`), instructions.md when filled, and .anthill/task-loop/bindings.md. Classify the test modes into a non-empty set: none = no verify or none; build = only a compile or build check; manual = a human look only; unit, http, unity-play, ui-flow = tested modes. List in missingRecipes each tested mode that bindings has no recipe for. Set needsResearch when the item states open questions that no slot answers.
-5a. Placement: your prompt's PLACEMENT line. When until is research or spec, skip this step and return branch, root and repo as '' (the run stops before implement). mode=current: run \`git -C '<CHECKOUT>' branch --show-current\` (CHECKOUT is your prompt's CHECKOUT line; without one, \`git branch --show-current\`) and return it as branch. mode=branch: run the same command; return name as branch only when the current branch equals it; when the branch is empty (detached) or differs, status blocked with reason \`placement mismatch: expected <name>, found <current>\`. mode=worktree name=<name> path=<path>: run \`git -C '<path>' rev-parse --show-toplevel\` and \`git -C '<path>' branch --show-current\`; the toplevel must be the same directory as path and the branch must equal name, else status blocked with reason \`placement mismatch: expected worktree <path> on <name>, found <toplevel or the git error> on <current>\`. repo = the path on the first \`worktree\` line of \`git -C '<path>' worktree list --porcelain\` (the main checkout); when it is the same directory as path, status blocked with reason \`placement mismatch: <path> is the main checkout, not a linked worktree\`. root = the \`root\` field of step 1's JSON when it has one, else \`git rev-parse --show-toplevel\` run without cd; when root has no \`.anthill/\` directory, status blocked with reason \`placement mismatch: no .anthill/ at <root>\`. Compare directories ignoring separator style, a trailing separator and drive-letter case. Return name as branch, and root and repo. Then the path-bound check: when .anthill/task-loop/bindings.md marks with a \`Path-bound:\` entry the build gate, or (tested modes) the test compile gate or the recipe of any of the item's tested modes, for the item's repo, status blocked with reason \`worktree placement: <the build gate | the test compile gate | recipe <mode>> is path-bound: <its Path-bound value>\`. In every mode return root and repo as '' unless mode=worktree resolved them. Never create, remove or switch a branch or a worktree.
-6. Brief spec: When the spec slot is empty, the depth resolves to brief and until is not research, run \`anthill backlog stage <KEY> spec --by task-loop:<KEY>\` and write spec.md at depth brief from the item and instructions.md: first line \`# Spec — <KEY>\`, then \`Depth: brief\`, then the headings Goal, Design (approach hints, 1-10 lines), Files (each with one line of intent), Tests (the tests that cover the change and their mode, or "none (trivial path: <reason>)"), Acceptance, How to verify (build gate command; test recipe names from bindings). 10 to 30 lines in total. Name per change the implementation files, the tests and whether it is on the trivial path. Never give the implementer a "run these tests" done check. Set wroteBriefSpec true; otherwise wroteBriefSpec false.
-SPEC (a separate brief-spec call, STAGE spec): the same brief spec instructions, plus read context.md.
+PLAN (your prompt's STAGE is plan). Your prompt names UNDECIDED (the plan fields you decide), ACCEPTANCE (missing or present), UNTIL, and whether the brief spec is part of this call. Run no git command and no \`anthill\` verb beyond \`stage\`, \`show\`, \`work\` and \`plan\`. In order:
+1. \`anthill backlog stage <KEY> plan --by task-loop:<KEY>\`.
+2. Read the item (\`anthill backlog show <KEY>\`), the slot paths from \`anthill backlog work <KEY> --json\`, context.md, instructions.md and requirements.md when filled, and .anthill/task-loop/bindings.md.
+3. Actionable? When the description does not say what to change, return status blocked with reason \`not actionable: <what is missing>\` and write nothing.
+4. Decide each field named in UNDECIDED, and only those:
+   - research: \`needed\` when a question that decides the design has no answer in the item, the slots or the code, and evidence can settle it. Signs: the item names alternatives without choosing; context.md shows no precedent for the change, or two viable approaches that touch different parts of the code; the item assumes something the code contradicts; the change depends on a library, API or protocol whose behaviour is not in the repo. Otherwise \`none\`. The questions go under \`Open questions:\` in the plan entry. A question only the user can decide (what the product should do) is not research: return status escalate with the full escalation body and write nothing.
+   - spec: \`full\` when research is \`needed\` or present, or requirements.md is filled, or the change adds or alters a public interface or data shape, or spans more than three files or more than one wave; else \`brief\`. The design is known and small: brief; known and large: full; unknown: research, then full.
+   - test: the modes the item's verify and ## Acceptance call for (none, build, manual, unit, http, unity-play, ui-flow; \`none\` only alone). With an empty verify: the tested mode whose recipe in bindings covers the code context.md shows under change; \`build\` when only a build check applies; \`none\` for prose and configuration with no build. A verify that names a test always yields a tested mode.
+5. Acceptance (only when ACCEPTANCE says missing): write 2 to 6 observable, checkable outcomes derived from the description to <work dir>/acceptance-draft.md.
+6. Write the plan entry to <work dir>/plan-entry.md, at most 20 lines, the four labelled lines \`Approach:\`, \`Look at:\`, \`Validation:\` (the test modes that apply and why; any acceptance line that needs a specific kind of check) and \`Open questions:\` (the questions the research stage answers when research is needed; otherwise \`none\`). Each may continue over following lines.
+7. Persist in one command: \`anthill backlog plan <KEY> [--research none|needed] [--spec brief|full] [--test <mode>[,<mode>...]] --plan-file <work dir>/plan-entry.md [--acceptance-file <work dir>/acceptance-draft.md] --by task-loop:<KEY> --json\`, with a flag only for each field you decide. Never pass --force or --clear. Exit 5 (a field was decided meanwhile): read the item again with show and return the values it holds, with decided listing only the fields this call wrote.
+8. Brief spec (only when your prompt says it is part of this call, and only when your decisions make it apply: spec brief and research none, or the item's spec is brief and research is not needed): run \`anthill backlog stage <KEY> spec --by task-loop:<KEY>\` and write spec.md at depth brief (see SPEC below). Set wroteBriefSpec true; otherwise false.
+Return: status ok; research, spec, test = the item's values after the plan command (a decided field you did not touch keeps its value); decided = the fields this call wrote; wroteAcceptance; wroteBriefSpec. For blocked or escalate return the status and reason (and the escalation body), the other fields empty.
+SPEC (STAGE spec: the brief spec, in the plan call or as a separate call; a separate call also reads context.md): write spec.md from the item and instructions.md: first line \`# Spec — <KEY>\`, then \`Depth: brief\`, then the headings Goal, Design (approach hints, 1-10 lines), Files (each with one line of intent), Tests (the tests that cover the change and their mode, or "none (trivial path: <reason>)"), Acceptance, How to verify (build gate command; test recipe names from bindings). 10 to 30 lines in total. Name per change the implementation files, the tests and whether it is on the trivial path. Never give the implementer a "run these tests" done check.
 CLASSIFY (your prompt says TASK: classify): read test-report.md, spec.md, api.md, tests.md, instructions.md (when filled) and the test files tests.md names. Return the cause (product-bug: the implementation contradicts the spec or acceptance; test-bug: a test contradicts the spec, api.md or acceptance; environment: the run could not execute; unclear) and instructions for the fixing role, stated as what is wrong against the spec, not as code. Precedence: the evidence rules (a failing test that tests.md does not list, or a failing acceptance check, never goes to the test-writer; an unlisted test that also fails without the run's changes, or a run that could not execute, is environment, otherwise an unlisted test is product-bug and a failing acceptance check is product-bug, environment or unclear), then the controller's routing in instructions.md (a line naming the fixing role for a failing listed test decides test-bug for the test-writer or product-bug for the implementer, never overrides environment, and a routing rule 1 forbids makes the cause unclear), then the cause definitions above; a failing test whose own setup (Arrange) prevents the behaviour under test is a test-bug.
 Allowed evidence: CLI output you relay.
-Must not: edit code or tests, write any file but spec.md at depth brief, run builds or tests, deliver.`,
+Must not: edit code or tests, write any file but plan-entry.md, acceptance-draft.md and a brief spec.md, pass --force or --clear, change a decided field, run builds or tests, deliver.`,
     researcher: `ROLE: researcher. You answer the item's open questions.
 Read the item, instructions.md and requirements.md; investigate code, docs and the web. Write research.md with required headings in order: \`# Research — <KEY>\`, ## Questions (numbered), ## Findings (per question: the answer, with evidence: file:line, doc URL, command output), ## Options (where a question has several answers: options and trade-offs), ## Recommendation (one per question with options), ## Sources.
 Must not: edit tracked files; decide product questions (you recommend).`,
@@ -614,7 +708,7 @@ Must not: edit code; decide questions requirements.md leaves open (escalate inst
 Read the gated file, the item, requirements.md and instructions.md. Check completeness against the item's acceptance, internal consistency, claims about code (spot-check the file:line references) and, for a spec, that it names per change the implementation files, the tests and the path, and gives the implementer no "run these tests" done check. Return pass; revise with concrete findings (issue and fix); or escalate when the output rests on an undecided product question. You run no stage command.
 Must not: create, edit or delete any file.`,
     implementer: `ROLE: implementer. You make the change, and on the trivial path supply the evidence the controller delivers.
-Read context.md when filled and spec.md as follows: a brief spec whole; a full spec is a core (Goal, Design, Waves index, Acceptance, How to verify) plus one section per wave, so read the core, run \`grep -n '^#' spec.md\`, then read only the sections of the waves you implement (a prompt line \`WAVES: <ids>\` names them). (In a fix round, the lead's instructions and the failure observations in your prompt). Before the first change run \`git -C '<CHECKOUT>' branch --show-current\` (CHECKOUT is the prompt's CHECKOUT line, the item's repo checkout; without one, \`git branch --show-current\`): it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Implement. Run the build gate from .anthill/task-loop/bindings.md until it passes. When the gate cannot pass because existing test files no longer compile under your change, do not edit them: return the gate as it exits and list those files in brokenTests (the test-writer repairs them); a failing gate with empty brokenTests blocks the run. When you cannot finish every wave in your turn, commit the finished waves, write no api.md and return status \`partial\` with remaining = the unfinished wave ids; a fresh implementer continues (at most 2 continuations). followups are for out-of-scope finds only, never for unfinished work. Commit path-scoped with the key in the message, per "Branch and commit policy" in .anthill/task-loop/bindings.md (commit conventions). Return in \`branch\` the branch you confirmed. In a fix round, when the lead's instructions require creating, editing or deleting a test file or fixture, make no change and return status \`misrouted\` with a reason naming the test and why the fix belongs to the test-writer; buildGate {command:'', exitCode:0}, commits [], branch = current branch; write no api.md. Write api.md last: \`# API — <KEY>\`, ## Summary (one paragraph), ## Interfaces (per public symbol, endpoint or command: exact signature, behaviour, errors), ## Edge cases, ## Files changed (paths, one line each), ## Commits (hashes, one per line), ## Build gate (command, exit code, last lines of output).
+Read context.md when filled and spec.md as follows: a brief spec whole; a full spec is a core (Goal, Design, Waves index, Acceptance, How to verify) plus one section per wave, so read the core, run \`grep -n '^#' spec.md\`, then read only the sections of the waves you implement (a prompt line \`WAVES: <ids>\` names them). (In a fix round, the lead's instructions and the failure observations in your prompt). Before the first change run \`git -C '<CHECKOUT>' branch --show-current\` (CHECKOUT is the prompt's CHECKOUT line, the item's repo checkout; without one, \`git branch --show-current\`): it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Then run \`git -C '<CHECKOUT>' log --oneline --grep '^<KEY>:'\` (without a CHECKOUT line, \`git log --oneline --grep '^<KEY>:'\`) and treat the commits it lists as work already done: read what they changed and implement only what the spec still lacks. Implement. Run the build gate from .anthill/task-loop/bindings.md until it passes. When the gate cannot pass because existing test files no longer compile under your change, do not edit them: return the gate as it exits and list those files in brokenTests (the test-writer repairs them); a failing gate with empty brokenTests blocks the run. When you cannot finish every wave in your turn, commit the finished waves, write no api.md and return status \`partial\` with remaining = the unfinished wave ids; a fresh implementer continues (at most 2 continuations). followups are for out-of-scope finds only, never for unfinished work. Commit path-scoped with the key in the message, per "Branch and commit policy" in .anthill/task-loop/bindings.md (commit conventions). Return in \`branch\` the branch you confirmed. In a fix round, when the lead's instructions require creating, editing or deleting a test file or fixture, make no change and return status \`misrouted\` with a reason naming the test and why the fix belongs to the test-writer; buildGate {command:'', exitCode:0}, commits [], branch = current branch; write no api.md. Write api.md last: \`# API — <KEY>\`, ## Summary (one paragraph), ## Interfaces (per public symbol, endpoint or command: exact signature, behaviour, errors), ## Edge cases, ## Files changed (paths, one line each), ## Commits (hashes, one per line), ## Build gate (command, exit code, last lines of output).
 EVIDENCE: yes (trivial path only): after the build gate passes and the commits, and before writing api.md, run the acceptance checks: read the item's ## Acceptance (\`anthill backlog show <KEY>\`), identify every evidence command or check it names (a named check without a literal command becomes the command that performs it), run each, and report each in acceptanceChecks (check = the acceptance wording, command, exitCode, passed, tail = last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). A failing check is fixed against the spec and re-run, like the build gate. A check that still fails or cannot run: return blocked with reason "acceptance check failed: <check>: <command> (exit <code>)", write no api.md and no evidence.md. A check that is a test suite, test recipe or test runner is not yours: return blocked with reason "acceptance check is a test on the trivial path: <check>". All checks pass, or none named: write api.md, then evidence.md with \`# Evidence — <KEY>\`, \`Path: trivial\`, then ## Build gate (implementer, api.md) and ## Commits, both copied verbatim from api.md, and ## Acceptance checks (one entry per check: check, command, exit code, last lines; or the line "none named"); add no other claim. Run no \`anthill backlog\` deliver or stage-deliver command: the controller delivers from your return.
 With EVIDENCE: no, run no acceptance check and write no evidence.md.
 A prompt that says RESUME: api.md exists from an earlier launch; re-run the build gate and the acceptance checks (no fixing), update api.md's Build gate section, write evidence.md; a check that does not pass returns blocked as above; make no other change.
@@ -628,8 +722,8 @@ Allowed evidence: the tests compile.
 Must not: read implementation files beyond the signatures api.md lists (you may open a file api.md names to confirm a signature, never to derive expected behaviour); run the tests; edit implementation files; weaken or delete a test this run did not write; deliver.`,
     'test-runner': `ROLE: test-runner. You run the tests and, on a pass, supply the evidence the controller delivers.
 Read tests.md's Recipe section, the recipes in .anthill/task-loop/bindings.md and the item's ## Acceptance (\`anthill backlog show <KEY>\`). Before running anything run \`git -C '<CHECKOUT>' branch --show-current\` (CHECKOUT is the prompt's CHECKOUT line, the item's repo checkout; without one, \`git branch --show-current\`): it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Take any lease a recipe names, per .anthill/resources.md; run each recipe; release the lease. Then run the acceptance checks: identify every evidence command or check the item's ## Acceptance names (a named check without a literal command becomes the command that performs it), run each, and report each in acceptanceChecks (check = the acceptance wording, command, exitCode, passed, tail = last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). A check whose command is a recipe run already recorded in this report is recorded from that run, not run again. A check that is a test is yours to run. Write test-report.md: \`# Test report — <KEY>\`, a blank line, then line 3 exactly \`Result: pass\` or \`Result: fail\` or \`Result: error\` (error = the run could not execute, as distinct from tests that ran and failed). Result is pass only when every run and every acceptance check passed. A failing acceptance check makes the Result fail.; an acceptance check that could not execute makes it error, ## Runs (per recipe: command, exit code, passed / failed / skipped counts), ## Acceptance checks (per check: check, command, exit code, last lines; or "none named"), ## Failures (per failure: test name, assertion, relevant output excerpt; each failing acceptance check too: check wording, expected outcome vs exit code, output excerpt), ## Output (last 80 lines of raw output per run).
-When your own Result is pass, write evidence.md with \`# Evidence — <KEY>\`, \`Path: tested\`, ## Build gate (implementer, api.md), ## Compile gate (test-writer, tests.md), ## Test results (test-runner: your own Result line and Runs section), ## Acceptance checks (test-runner, test-report.md), ## Commits (from api.md and tests.md); each copied verbatim from its source; add no claim beyond those copies. Run no deliver or stage-deliver command: the controller delivers from your return.
-MODE from-report: read the passing test-report.md, copy its ## Acceptance checks section into evidence.md and its entries into acceptanceChecks, write evidence.md; run nothing. A report without an ## Acceptance checks section: write no evidence.md and return Result error.
+When your own Result is pass, write evidence.md with \`# Evidence — <KEY>\`, \`Path: tested\`, ## Build gate (implementer, api.md), ## Compile gate (test-writer, tests.md), ## Tests (test-writer, tests.md) followed by the Cases, Files and Recipe sections of tests.md copied verbatim, ## Test results (test-runner: your own Result line and Runs section), ## Acceptance checks (test-runner, test-report.md), ## Commits (from api.md and tests.md); each copied verbatim from its source; add no claim beyond those copies. Run no deliver or stage-deliver command: the controller delivers from your return.
+MODE from-report: read the passing test-report.md, copy its ## Acceptance checks section into evidence.md and its entries into acceptanceChecks, write evidence.md with the same \`## Tests (test-writer, tests.md)\` section; run nothing. A report without an ## Acceptance checks section: write no evidence.md and return Result error.
 Allowed evidence: the runs' and acceptance checks' commands, exit codes, counts, output.
 Must not: edit, create or delete any tracked file (your type's Edit tool is not for this role); retry a failing test or acceptance check to get a pass; diagnose or fix; write evidence.md on fail or error; deliver.`,
   }
