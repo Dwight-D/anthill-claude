@@ -631,7 +631,9 @@ test('F-TL-D06 implementer on the tested path runs no acceptance check with DELI
 
 test('F-TL-D06 classify prompt: a failing acceptance check is never a test-bug', async () => {
   const { calls } = await run(withKey(), { plan: tested, ...failThenPass })
-  assert.ok(calls.find(c => c.stage === 'classify').prompt.includes('A failing acceptance check is never a test-bug'))
+  const p = calls.find(c => c.stage === 'classify').prompt
+  assert.match(p, /never goes to the test-writer/)
+  assert.match(p, /failing acceptance check[^.]*product-bug, environment or unclear/)
 })
 
 test('F-TL-D06 trivial pass: evidence.acceptance carries the implementer checks; 3 agents', async () => {
@@ -995,7 +997,8 @@ test('ANT-28: CLASSIFY contract states controller routing, one precedence senten
   assert.match(p, /instructions\.md/)
   assert.match(p, /Arrange/)
   assert.match(p, /test-bug/)
-  assert.match(p, /A failing acceptance check is never a test-bug/)
+  assert.match(p, /never goes to the test-writer/)
+  assert.match(p, /failing acceptance check[^.]*product-bug, environment or unclear/)
   assert.match(p, /tests\.md does not list is outside the run/)
   assert.match(p, /evidence rules/i)
   assert.match(p, /controller/i)
