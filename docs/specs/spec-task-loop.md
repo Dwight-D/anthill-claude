@@ -1211,15 +1211,21 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
 
 **implementer** — the change, and delivery on the trivial path.
 - Reads `spec.md` and `context.md` (and, in a fix round, the lead's
-  instructions and the failure excerpts in its prompt). Before the first
-  change it creates and checks out the work branch the branch policy in
-  bindings names (`task-loop-<KEY>`; no-op when already checked out),
-  confirms it with `git branch --show-current`, and never commits on `main`.
-  It implements; runs the build gate from bindings until it passes; commits
+  instructions and the failure excerpts in its prompt). Before any change it
+  records the base branch (`git branch --show-current`), reads "Branch and
+  commit policy" in bindings and follows it verbatim (a named work branch is
+  created and checked out unless already checked out), and confirms the
+  branch with `git branch --show-current`. The contract names no branch. It
+  implements; runs the build gate from bindings until it passes; commits
   path-scoped with the key in the message; writes `api.md` (F-TL-W16) last.
-  It returns the confirmed branch name as `branch` (required string in the
-  implementer schema; the script does not validate the name), and the run's
-  return value carries it as `branch`.
+  It returns the branch its commits landed on as `branch` (required string in
+  the implementer schema; the script does not validate the name), and the
+  run's return value carries it as `branch`. Return-to-base rule (every role
+  that touches the checkout: implementer, test-writer, test-runner): when the
+  policy names a work branch, the role checks the recorded base branch back
+  out before returning, including on `blocked` or `escalate` after the work
+  branch exists; when the policy commits on the base branch, there is no
+  switch.
 - With `DELIVER: yes` (trivial path only): delivers per F-TL-D02 —
   `evidence.md` with `Path: trivial`, the `## Build gate` and `## Commits`
   sections copied from `api.md`, and `## Acceptance checks`. Before writing
@@ -1243,9 +1249,10 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
   `verify` and `## Acceptance`, the test recipes in bindings, and existing
   tests for conventions. Writes test cases derived from the spec and
   acceptance, not from the implementation; runs the compile gate for tests
-  from bindings; commits path-scoped; writes `tests.md` (F-TL-W17). It works
-  on the item's work branch (`task-loop-<KEY>`), checks
-  `git branch --show-current` before committing, and never commits on `main`.
+  from bindings; commits path-scoped; writes `tests.md` (F-TL-W17). It reads "Branch and
+  commit policy" in bindings and follows it verbatim, records the base branch,
+  confirms the branch with `git branch --show-current` before committing, and
+  follows the return-to-base rule.
 - In a fix round: edits only test files listed in this run's `tests.md`
   (F-TL-F06).
 - Allowed evidence: the tests compile.
@@ -1256,8 +1263,10 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
 
 **test-runner** — the run, and delivery on the tested path.
 - Reads `tests.md` `## Recipe`, the recipes in bindings and the item's
-  `## Acceptance`; verifies the work branch (`task-loop-<KEY>`) is checked
-  out with `git branch --show-current`; takes any lease the recipe names, per
+  `## Acceptance`; follows the bindings "Branch and commit policy"
+  verbatim, records the base branch, confirms the branch with
+  `git branch --show-current` before running, and follows the return-to-base
+  rule; takes any lease the recipe names, per
   `.anthill/resources.md`; runs each recipe; releases the lease; runs the
   acceptance checks (F-TL-D06; a check whose command is a recipe run already
   recorded is taken from that run); writes `test-report.md` (F-TL-W18).

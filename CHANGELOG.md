@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- task-loop: the implementer, test-writer and test-runner contracts name no branch; they read "Branch and commit policy" in the project's bindings and follow it verbatim. A role that switched to a work branch checks the base branch it started on back out before returning (also on blocked/escalate); `branch` reports where the commits landed.
+
 ## 0.10.0
 
 - agents: the task loop's types are renamed `loop-thinker`, `loop-coder`, `loop-researcher`, `loop-frontend-tester`; `explorer` and `sheets` keep their names. The workflow references the new names.

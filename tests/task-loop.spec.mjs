@@ -845,20 +845,24 @@ test('ANT-19: the return value reports models for all roles, overrides applied',
 test('ANT-22: implementer contract: create and check out task-loop-<KEY>, confirm it, never commit on main', async () => {
   const { calls } = await run(withKey())
   const p = calls.find(c => c.stage === 'implement').prompt
-  assert.match(p, /task-loop-<KEY>/)
+  assert.doesNotMatch(p, /task-loop-<KEY>/)
+  assert.doesNotMatch(p, /never commit on `?main/)
+  assert.match(p, /Branch and commit policy/)
   assert.match(p, /git branch --show-current/)
-  assert.match(p, /main/)
-  assert.match(p, /branch/i)
+  assert.match(p, /base branch/)
+  assert.match(p, /check the recorded base branch back out/)
 })
 
 test('ANT-22: test-writer and test-runner contracts: same work branch, verified before committing/running', async () => {
   const { calls } = await run(withKey(), { plan: tested })
   for (const s of ['write-tests', 'run-tests']) {
     const p = calls.find(c => c.stage === s).prompt
-    assert.match(p, /task-loop-<KEY>/, s)
+    assert.doesNotMatch(p, /task-loop-<KEY>/, s)
+    assert.doesNotMatch(p, /never commit on `?main/, s)
+    assert.match(p, /Branch and commit policy/, s)
     assert.match(p, /git branch --show-current/, s)
+    assert.match(p, /check the recorded base branch back out/, s)
   }
-  assert.match(calls.find(c => c.stage === 'write-tests').prompt, /never commit on `?main/)
 })
 
 test('ANT-22: IMPLEMENT schema requires a string branch', async () => {
@@ -903,4 +907,48 @@ test('ANT-22: the script does not validate the branch name', async () => {
   const { r } = await run(withKey(), { implement: c => ({ ...ok({ buildGate: gate(), commits: ['i'], branch: 'whatever' }), ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : NOT_DELIVERING) }) })
   assert.equal(r.outcome, 'delivered')
   assert.equal(r.branch, 'whatever')
+})
+
+// ---------------------------------------------------------------- ANT-27: branch policy from bindings
+
+const DOC = readFileSync(new URL('../docs/specs/spec-task-loop.md', import.meta.url), 'utf8')
+const CHANGELOG = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8')
+
+test('ANT-27: no stage prompt names task-loop-<KEY> or a never-commit-on-main rule', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  for (const c of calls) {
+    assert.doesNotMatch(c.prompt, /task-loop-<KEY>/, c.stage)
+    assert.doesNotMatch(c.prompt, /never commit on `?main/, c.stage)
+  }
+})
+
+test('ANT-27: implementer, test-writer, test-runner point at the bindings policy verbatim and record the base branch', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  for (const s of ['implement', 'write-tests', 'run-tests']) {
+    const p = calls.find(c => c.stage === s).prompt
+    assert.match(p, /Branch and commit policy/, s)
+    assert.match(p, /\.anthill\/task-loop\/bindings\.md/, s)
+    assert.match(p, /verbatim/, s)
+    assert.match(p, /base branch/, s)
+  }
+})
+
+test('ANT-27: return-to-base rule covers blocked/escalate and states no switch when the policy commits on the base branch', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  for (const s of ['implement', 'write-tests', 'run-tests']) {
+    const p = calls.find(c => c.stage === s).prompt
+    assert.match(p, /blocked or escalate/, s)
+    assert.match(p, /commits on the base branch, do not switch/, s)
+  }
+})
+
+test('ANT-27: implementer returns the branch its commits landed on', async () => {
+  const { calls } = await run(withKey())
+  assert.match(calls.find(c => c.stage === 'implement').prompt, /`branch` the branch your commits landed on/)
+})
+
+test('ANT-27: spec doc states the return-to-base rule and the changelog has an entry', () => {
+  assert.match(DOC, /check(s)?\s+the\s+recorded\s+base\s+branch\s+back/)
+  assert.match(DOC, /no\s+switch|do(es)?\s+not\s+switch/i)
+  assert.match(CHANGELOG, /Unreleased[\s\S]*?base branch/)
 })
