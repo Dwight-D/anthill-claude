@@ -937,7 +937,7 @@ test('ANT-27: return-to-base rule covers blocked/escalate and states no switch w
   const { calls } = await run(withKey(), { plan: tested })
   for (const s of ['implement', 'write-tests', 'run-tests']) {
     const p = calls.find(c => c.stage === s).prompt
-    assert.match(p, /blocked or escalate/, s)
+    assert.match(p, /blocked(,| or) (or )?escalate/, s)
     assert.match(p, /commits on the base branch, do not switch/, s)
   }
 })
@@ -951,4 +951,254 @@ test('ANT-27: spec doc states the return-to-base rule and the changelog has an e
   assert.match(DOC, /check(s)?\s+the\s+recorded\s+base\s+branch\s+back/)
   assert.match(DOC, /no\s+switch|do(es)?\s+not\s+switch/i)
   assert.match(CHANGELOG, /Unreleased[\s\S]*?base branch/)
+})
+
+// ---------------------------------------------------------------- ANT-28: startAt, misrouted, CLASSIFY routing
+
+const MIS = reason => ({ status: 'misrouted', reason, summary: '', buildGate: { command: '', exitCode: 0 }, commits: [], delivery: { ran: false, exitCode: 0 }, branch: 'task-loop-ANT-11' })
+const blockCmd = reason => [['anthill', 'backlog', 'block', KEY, reason]]
+const filled = (...names) => Object.fromEntries(names.map(n => [n, true]))
+const ALL = filled('context', 'spec', 'api', 'tests', 'testReport')
+
+test('ANT-28: startAt unknown or non-string value is bad args naming the value, before any agent', async () => {
+  for (const v of ['deliver', 'plan', 'x', 5, true, {}]) {
+    const { r, calls } = await run(withKey({ startAt: v }))
+    assert.equal(r.outcome, 'blocked', JSON.stringify(v))
+    assert.match(r.reason, /^bad args: startAt/, JSON.stringify(v))
+    assert.equal(r.agents, 0)
+    assert.equal(r.heldClaim, false)
+    assert.deepEqual(r.controllerCommands, [])
+    assert.equal(calls.length, 0)
+  }
+  const named = await run(withKey({ startAt: 'bogus' }))
+  assert.match(named.r.reason, /startAt bogus/)
+})
+
+test('ANT-28: startAt beyond until is bad args before any agent', async () => {
+  const cases = [['implement', 'spec'], ['write-tests', 'implement'], ['run-tests', 'spec'], ['write-tests', 'spec'], ['run-tests', 'implement']]
+  for (const [startAt, until] of cases) {
+    const { r, calls } = await run(withKey({ startAt, until }))
+    assert.equal(r.outcome, 'blocked', `${startAt}/${until}`)
+    assert.match(r.reason, /^bad args/, `${startAt}/${until}`)
+    assert.ok(r.reason.includes('is beyond until'), `${startAt}/${until}`)
+    assert.equal(r.agents, 0)
+    assert.deepEqual(r.controllerCommands, [])
+    assert.equal(calls.length, 0)
+  }
+})
+
+test('ANT-28: startAt within until is accepted (implement with until implement or end)', async () => {
+  for (const until of ['implement', 'end']) {
+    const { r } = await run(withKey({ startAt: 'implement', until }), { plan: () => plan({ slots: filled('spec') }) })
+    assert.notEqual(r.agents, 0, until)
+    assert.doesNotMatch(String(r.reason || ''), /bad args/, until)
+  }
+})
+
+test('ANT-28: startAt write-tests and run-tests on a trivial path block after plan, claim held', async () => {
+  for (const startAt of ['write-tests', 'run-tests']) {
+    const reason = `bad args: startAt ${startAt} needs a tested path`
+    const { r, stages } = await run(withKey({ startAt }), { plan: () => plan({ slots: ALL }) })
+    assert.deepEqual(stages, ['plan'], startAt)
+    assert.equal(r.outcome, 'blocked', startAt)
+    assert.equal(r.reason, reason)
+    assert.equal(r.agents, 1)
+    assert.equal(r.heldClaim, true)
+    assert.deepEqual(r.controllerCommands, blockCmd(reason))
+  }
+})
+
+test('ANT-28: startAt with empty required slots blocks after plan naming each missing file', async () => {
+  const cases = [
+    ['implement', plan({ slots: {} }), 'bad args: startAt implement needs spec.md'],
+    ['write-tests', plan({ testModes: ['unit'], slots: {} }), 'bad args: startAt write-tests needs spec.md, api.md'],
+    ['write-tests', plan({ testModes: ['unit'], slots: filled('spec') }), 'bad args: startAt write-tests needs api.md'],
+    ['write-tests', plan({ testModes: ['unit'], slots: filled('api') }), 'bad args: startAt write-tests needs spec.md'],
+    ['run-tests', plan({ testModes: ['unit'], slots: {} }), 'bad args: startAt run-tests needs api.md, tests.md'],
+    ['run-tests', plan({ testModes: ['unit'], slots: filled('api') }), 'bad args: startAt run-tests needs tests.md'],
+    ['run-tests', plan({ testModes: ['unit'], slots: filled('tests') }), 'bad args: startAt run-tests needs api.md'],
+  ]
+  for (const [startAt, p, reason] of cases) {
+    const { r, stages } = await run(withKey({ startAt }), { plan: () => p })
+    assert.deepEqual(stages, ['plan'], reason)
+    assert.equal(r.outcome, 'blocked', reason)
+    assert.equal(r.reason, reason)
+    assert.equal(r.heldClaim, true)
+    assert.equal(r.agents, 1)
+    assert.deepEqual(r.controllerCommands, blockCmd(reason))
+  }
+})
+
+test('ANT-28: startAt implement runs without context.md; the optional slot does not block', async () => {
+  const { r, stages } = await run(withKey({ startAt: 'implement' }), { plan: () => plan({ slots: filled('spec') }) })
+  assert.deepEqual(stages, ['plan', 'implement'])
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('ANT-28: startAt implement skips research/explore/spec/reviews, requests no brief spec, re-runs implement and run-tests fresh', async () => {
+  const { r, calls, stages } = await run(withKey({ startAt: 'implement', preset: 'full' }), {
+    plan: () => plan({ testModes: ['unit'], needsResearch: true, wroteBriefSpec: false, testReportResult: 'pass', slots: ALL }),
+    'run-tests': { ...PASS, ...DELIVERED },
+  })
+  assert.deepEqual(stages, ['plan', 'implement', 'run-tests'])
+  assert.ok(calls[0].prompt.includes('startAt=implement'))
+  assert.ok(calls[1].prompt.includes('DELIVER: no'))
+  assert.ok(!calls[2].prompt.includes('MODE: deliver-only'), 'stored pass report is ignored')
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('ANT-28: startAt implement writes tests only when the tests slot is empty', async () => {
+  const empty = await run(withKey({ startAt: 'implement' }), { plan: () => plan({ testModes: ['unit'], slots: filled('spec', 'api') }), 'run-tests': { ...PASS, ...DELIVERED } })
+  assert.deepEqual(empty.stages, ['plan', 'implement', 'write-tests', 'run-tests'])
+  const have = await run(withKey({ startAt: 'implement' }), { plan: () => plan({ testModes: ['unit'], slots: filled('spec', 'api', 'tests') }), 'run-tests': { ...PASS, ...DELIVERED } })
+  assert.deepEqual(have.stages, ['plan', 'implement', 'run-tests'])
+})
+
+test('ANT-28: startAt implement with until implement stops for review after the implementer', async () => {
+  const { r, stages } = await run(withKey({ startAt: 'implement', until: 'implement' }), { plan: () => plan({ slots: filled('spec') }) })
+  assert.deepEqual(stages, ['plan', 'implement'])
+  assert.equal(r.outcome, 'review')
+  assert.equal(r.stage, 'implement')
+})
+
+test('ANT-28: startAt write-tests runs the test-writer fresh although tests.md is filled, no implement, then a fresh run-tests', async () => {
+  const { r, calls, stages } = await run(withKey({ startAt: 'write-tests' }), {
+    plan: () => plan({ testModes: ['unit'], testReportResult: 'pass', slots: ALL }),
+    'run-tests': { ...PASS, ...DELIVERED },
+  })
+  assert.deepEqual(stages, ['plan', 'write-tests', 'run-tests'])
+  assert.ok(!calls[2].prompt.includes('MODE: deliver-only'))
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('ANT-28: startAt run-tests with a stored pass report runs the runner on-pass (not deliver-only) and delivers', async () => {
+  const { r, calls, stages } = await run(withKey({ startAt: 'run-tests' }), {
+    plan: () => plan({ testModes: ['unit'], testReportResult: 'pass', slots: ALL }),
+    'run-tests': { ...PASS, ...DELIVERED },
+  })
+  assert.deepEqual(stages, ['plan', 'run-tests'])
+  assert.ok(!calls[1].prompt.includes('MODE: deliver-only'))
+  assert.ok(calls[1].prompt.includes('DELIVER: yes'))
+  assert.equal(r.outcome, 'delivered')
+  assert.equal(r.deliveredBy, 'test-runner')
+})
+
+test('ANT-28: startAt run-tests ignores a stored report: a fresh run, classification only on a fresh failure', async () => {
+  const pass = await run(withKey({ startAt: 'run-tests' }), {
+    plan: () => plan({ testModes: ['unit'], testReportResult: 'fail', slots: ALL }),
+    'run-tests': { ...PASS, ...DELIVERED },
+  })
+  assert.deepEqual(pass.stages, ['plan', 'run-tests'])
+  assert.equal(pass.r.outcome, 'delivered')
+  const fail = await run(withKey({ startAt: 'run-tests' }), {
+    plan: () => plan({ testModes: ['unit'], testReportResult: 'pass', slots: ALL }),
+    ...failThenPass,
+  })
+  assert.deepEqual(fail.stages, ['plan', 'run-tests', 'classify', 'implement', 'run-tests'])
+  assert.equal(fail.r.fixRounds, 1)
+  assert.equal(fail.r.outcome, 'delivered')
+})
+
+test('ANT-28: plan prompt carries startAt and the skip-brief-spec sentence; the lead contract skips step 6', async () => {
+  const withJump = (await run(withKey({ startAt: 'implement' }), { plan: () => plan({ slots: filled('spec') }) })).calls[0].prompt
+  assert.match(withJump, /startAt=implement/)
+  assert.match(withJump, /When startAt is not none, write no brief spec \(wroteBriefSpec false\)\./)
+  assert.match(withJump, /Skip this step when RESOLVED ARGUMENTS names a startAt\./)
+  const without = (await run(withKey())).calls[0].prompt
+  assert.match(without, /startAt=none/)
+})
+
+test('ANT-28: CLASSIFY prompt names instructions.md and the contract states routing, precedence and the Arrange rule', async () => {
+  const { calls } = await run(withKey(), { plan: tested, ...failThenPass })
+  const p = calls.find(c => c.stage === 'classify').prompt
+  assert.match(p, /Also read \S*instructions\.md when its slot is filled/)
+  assert.match(p, /the test-writer fixes/)
+  assert.match(p, /the implementer fixes/)
+  assert.match(p, /Arrange/)
+  assert.match(p, /never overrides `?environment/)
+  assert.match(p, /unclear/)
+  assert.match(p, /A failing acceptance check is never a test-bug/)
+  assert.match(p, /tests\.md does not list is outside the run/)
+  assert.ok(p.indexOf('outside the run') < p.indexOf('Arrange'), 'evidence rules precede the Arrange rule')
+})
+
+test('ANT-28: implementer contract states the misrouted return; the schema enum accepts misrouted', async () => {
+  const { calls } = await run(withKey())
+  const c = calls.find(x => x.stage === 'implement')
+  assert.match(c.prompt, /return status `misrouted`/)
+  assert.match(c.prompt, /blocked, escalate or misrouted/)
+  assert.match(c.prompt, /spec\.md and context\.md when filled/)
+  for (const st of ['done', 'blocked', 'escalate', 'misrouted']) assert.ok(c.opts.schema.properties.status.enum.includes(st), st)
+})
+
+test('ANT-28: misrouted once: the same fix round goes to the test-writer, bookkeeping of the misrouted return is dropped', async () => {
+  const { r, calls, stages } = await run(withKey(), {
+    plan: tested,
+    implement: [
+      ok({ buildGate: gate(), commits: ['i1'], branch: 'task-loop-ANT-11', ...NOT_DELIVERING }),
+      { ...MIS('MISROUTE-REASON fixture must change'), branch: 'elsewhere' },
+    ],
+    'write-tests': [
+      ok({ compileGate: gate(), files: ['t.spec'], commits: ['t1'] }),
+      ok({ compileGate: gate(), files: ['t.spec'], commits: ['t2'] }),
+    ],
+    classify: { cause: 'product-bug', rationale: 'why', instructions: 'LEAD-INSTRUCTIONS edit the fixture' },
+    'run-tests': [{ ...FAIL, ...NOT_DELIVERING }, { ...PASS, ...DELIVERED }],
+  })
+  assert.deepEqual(stages, ['plan', 'explore', 'implement', 'write-tests', 'run-tests', 'classify', 'implement', 'write-tests', 'run-tests'])
+  const tw = calls.filter(c => c.stage === 'write-tests')[1]
+  assert.ok(tw.prompt.includes('FIX ROUND 1'))
+  assert.ok(tw.prompt.includes('implementer returned misrouted: MISROUTE-REASON fixture must change'))
+  assert.ok(tw.prompt.includes('LEAD-INSTRUCTIONS edit the fixture'))
+  assert.match(tw.prompt, /Edit only the test files listed in tests\.md/)
+  assert.equal(r.fixRounds, 1)
+  assert.equal(r.outcome, 'delivered')
+  assert.deepEqual([...r.commits].sort(), ['i1', 't1', 't2'])
+  assert.equal(r.branch, 'task-loop-ANT-11')
+  assert.equal(r.evidence.build.command, 'build')
+})
+
+test('ANT-28: misrouted twice escalates with both reasons, stage escalated', async () => {
+  const { r, stages } = await run(withKey(), {
+    plan: tested,
+    implement: [
+      ok({ buildGate: gate(), commits: ['i1'], branch: 'task-loop-ANT-11', ...NOT_DELIVERING }),
+      MIS('FIRST-MISROUTE'),
+      MIS('SECOND-MISROUTE'),
+    ],
+    'run-tests': { ...FAIL, ...NOT_DELIVERING },
+  })
+  assert.equal(r.outcome, 'escalate')
+  assert.equal(r.stage, 'escalated')
+  assert.deepEqual(r.controllerCommands, stageCmd('escalated'))
+  assert.equal(stages.filter(s => s === 'implement').length, 3)
+  assert.equal(stages.filter(s => s === 'write-tests').length, 2)
+  const e = r.escalation
+  assert.match(e.question, /misrouted twice on ANT-11/)
+  assert.match(e.context, /FIRST-MISROUTE/)
+  assert.match(e.context, /SECOND-MISROUTE/)
+  assert.ok(Array.isArray(e.options) && e.options.length >= 3)
+  for (const o of e.options) assert.ok(o.option && o.tradeoff)
+  assert.match(e.options[0].option, /startAt: write-tests/)
+  assert.ok(e.recommendation)
+})
+
+test('ANT-28: misrouted outside a fix round is a blocked stop', async () => {
+  let x = await run(withKey(), { implement: MIS('R') })
+  assert.equal(x.r.outcome, 'blocked')
+  assert.equal(x.r.reason, 'implement: misrouted outside a fix round')
+  assert.deepEqual(x.r.controllerCommands, blockCmd(x.r.reason))
+  assert.equal(x.r.heldClaim, true)
+  x = await run(withKey(), { plan: tested, implement: MIS('R') })
+  assert.equal(x.r.outcome, 'blocked')
+  assert.equal(x.r.reason, 'implement: misrouted outside a fix round')
+  x = await run(withKey({ startAt: 'implement' }), { plan: () => plan({ slots: filled('spec') }), implement: MIS('R') })
+  assert.equal(x.r.reason, 'implement: misrouted outside a fix round')
+})
+
+test('ANT-28: misrouted from a non-implementer role is blocked (deliver-only runner)', async () => {
+  const { r } = await run(withKey(), { plan: testedDeliverOnly, 'run-tests': MIS('R') })
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /misrouted outside a fix round$/)
+  assert.deepEqual(r.controllerCommands, blockCmd(r.reason))
 })
