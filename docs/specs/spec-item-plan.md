@@ -328,7 +328,8 @@ anthill backlog work <id> --start [--placement current|branch|worktree]
   `current` → `--placement current [--checkout <dir>]`; `branch` →
   `--placement branch --branch <name> [--checkout <dir>]`; `worktree` →
   `--placement worktree --branch <name> --worktree <path>`. A run whose
-  `until` is `research` or `spec` passes no placement flag.
+  `until` is `research` or `spec` passes no placement flag. An omitted
+  placement is `current`.
 - **F-IP-P04** The script validates the start state's shape (`id` string,
   `slots` with every slot key, `plan`, `acceptance`, `start.claimed`,
   `start.placement`, `start.bindings`). Rules, in order:

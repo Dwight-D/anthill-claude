@@ -538,7 +538,7 @@ function preflightPrompt() {
   const p = a.placement
   const q = v => `'${v}'`
   const co = p.checkout ? ` --checkout ${q(p.checkout)}` : ''
-  const flags = (ignored || !a.placementGiven) ? ''                                 // F-IP-P03: research and spec runs pass no placement flag
+  const flags = ignored ? ''                                                       // F-IP-P03: research and spec runs pass no placement flag; an omitted placement is current
     : p.mode === 'current' ? ` --placement current${co}`
     : p.mode === 'branch' ? ` --placement branch --branch ${p.name}${co}`
     : ` --placement worktree --branch ${p.name} --worktree ${q(p.path)}`

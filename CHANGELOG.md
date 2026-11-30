@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- task-loop (ANT-49): a launch without a `placement` argument runs preflight with `--placement current`, so a run that reaches implement gets the checked-out branch as `start.placement.branch` and a non-empty expected branch. Research and spec runs still pass no placement flag.
+
 - task-loop (ANT-44): the route is read from the item. The script takes the item state from the CLI's start state (`anthill backlog work <KEY> --start --json`, F-IP-C31), passed as the launch argument `state` or fetched by a new `preflight` role (haiku, `{ exitCode, stdout }`, parsed with `JSON.parse`); a failed preflight, an unclaimed item, a work-directory problem, missing bindings and a placement problem block as specified in F-IP-P04. The stage order is preflight, explore, plan, research, spec, implement, write-tests, run-tests. The plan stage runs the lead only when `research`, `spec` or `test` is undecided or the item has no `## Acceptance`; it writes the missing fields with `anthill backlog plan` (fill-only), may write the brief spec in the same call, and the return value carries `plan: { research, spec, test, decidedByRun }`. Research the lead decides on is reviewed (`gates.research` `escalate`) unless the launch names its own research gate. `specDepth` and `research` are no longer launch arguments (`bad args`); presets are shorthand for `until` and `gates`. A stored test report with `Result: error` reruns the tests; the implementer starts from `git log --grep` of the item key; the test-runner copies the `Tests` sections of `tests.md` into `evidence.md`. The lead contract drops claim, slot copy, placement and recipe checks. Needs a CLI with schema 5 (`work --start`, `plan`). Tests: `tests/task-loop.spec.mjs` is rewritten separately.
 
 ## 0.12.0
