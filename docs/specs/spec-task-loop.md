@@ -395,10 +395,22 @@ the item's Acceptance names no check.
 - **F-TL-L06** `placement` says where the run commits. The controller
   prepares it before launch; roles verify it and never create, remove or
   switch a branch or a worktree. Shapes:
-  - `{ mode: 'current' }`: commit on the branch the item's repo has checked
+  - `{ mode: 'current', checkout? }`: commit on the branch the item's repo has checked
     out at launch.
-  - `{ mode: 'branch', name }`: commit on branch `name`, which the checkout
-    must already be on.
+  - `{ mode: 'branch', name, checkout? }`: commit on branch `name`, which the
+    checkout must already be on.
+
+  In `current` and `branch` modes the optional `checkout` is the absolute
+  directory of the item's repo checkout (same validation as a worktree
+  `path`: absolute, no `'`, trailing separator trimmed; otherwise
+  `bad args: placement.checkout …`). The script cannot know it, so the
+  controller supplies it. When given, every stage prompt (plan, implement,
+  write-tests, run-tests, and the stages of runs that stop before implement)
+  carries a `CHECKOUT: <dir>` line and the roles verify the branch with
+  `git -C '<CHECKOUT>' branch --show-current` instead of running git in the
+  session's working directory. Without it the roles run
+  `git branch --show-current` in the working directory. In `worktree` mode
+  `path` is the checkout.
   - `{ mode: 'worktree', name, path }`: commit on branch `name` in the git
     worktree at the absolute directory `path`.
 
@@ -423,8 +435,8 @@ the item's Acceptance names no check.
   call (`branch`) and passed to every implementer, test-writer and
   test-runner prompt as `EXPECTED BRANCH`. Before committing (test-runner:
   before running anything) each of those roles runs
-  `git branch --show-current` (worktree placement:
-  `git -C '<CHECKOUT>' branch --show-current`); a result other than the
+  `git -C '<CHECKOUT>' branch --show-current` (every mode when the prompt
+  has a `CHECKOUT` line; else `git branch --show-current`); a result other than the
   expected branch returns `blocked` with reason
   `placement mismatch: expected <x>, found <y>`. Role contracts name no
   branch and run no checkout or switch. The run's return value reports
@@ -1134,8 +1146,10 @@ Notes on the script:
   (an empty array when the item names none), and each runner return replaces
   `out.evidence.tests` and `out.evidence.acceptance`: no check from an earlier
   fix round survives.
-- `facts()` carries `PLACEMENT` in every mode and `ROOT`, `REPO`, `CHECKOUT`
-  and `BRANCH` in worktree mode. The prompt builders name the work
+- `facts()` carries `PLACEMENT` in every mode, `CHECKOUT` in every mode that
+  has a checkout (`placement.checkout` in `current` and `branch`), and `ROOT`,
+  `REPO` and `BRANCH` in worktree mode; the plan prompt carries `CHECKOUT` in
+  `current` and `branch` modes. The prompt builders name the work
   directory under `ROOT` in worktree mode; `workDir`, `reviewFile`, the
   escalation contexts and the deliver argv stay relative to the
   installation root, where the controller runs (F-TL-L08).
