@@ -861,7 +861,7 @@ test('ANT-22: test-writer and test-runner contracts: same work branch, verified 
     const p = calls.find(c => c.stage === s).prompt
     assert.doesNotMatch(p, /task-loop-<KEY>/, s)
     assert.doesNotMatch(p, /never commit on `?main/, s)
-    assert.match(p, /Branch and commit policy/, s)
+    if (s === 'write-tests') assert.match(p, /Branch and commit policy/, s)
     assert.match(p, /git branch --show-current/, s)
     assert.doesNotMatch(p, /base branch/, s)
     assert.doesNotMatch(p, /back out/, s)
@@ -925,13 +925,15 @@ test('ANT-27: no stage prompt names task-loop-<KEY> or a never-commit-on-main ru
   }
 })
 
-test('ANT-27: implementer, test-writer, test-runner point at the bindings commit conventions', async () => {
+test('ANT-27: implementer and test-writer point at the bindings commit conventions; test-runner names bindings.md', async () => {
   const { calls } = await run(withKey(), { plan: tested })
-  for (const s of ['implement', 'write-tests', 'run-tests']) {
+  for (const s of ['implement', 'write-tests']) {
     const p = calls.find(c => c.stage === s).prompt
     assert.match(p, /Branch and commit policy/, s)
     assert.match(p, /\.anthill\/task-loop\/bindings\.md/, s)
   }
+  const rp = calls.find(c => c.stage === 'run-tests').prompt
+  assert.match(rp, /\.anthill\/task-loop\/bindings\.md/, 'run-tests')
 })
 
 test('ANT-27: implementer returns the branch it confirmed', async () => {
