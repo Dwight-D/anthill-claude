@@ -356,7 +356,7 @@ export const nowPane: Register = on => {
           ↻ {state.refreshedAt ? `${formatAge(at - state.refreshedAt)} ago` : 'never'} · turn {state.turn}
         </Text>
         {section('ACTIVE', state.rows, 0)}
-        {section('VALIDATION', state.validation, state.rows.length)}
+        {(!state.review || state.validation.length > 0) && section('VALIDATION', state.validation, state.rows.length)}
         {state.review ? (
           section('NEEDS REVIEW', reviewRows, state.rows.length + state.validation.length, true)
         ) : (
