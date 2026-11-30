@@ -1552,7 +1552,7 @@ test('ANT-38: controller-facing values stay relative in worktree mode', async ()
 })
 
 test('ANT-38: current and branch prompts carry PLACEMENT and no worktree fields; work directory is relative', async () => {
-  for (const placement of [undefined, { mode: 'current' }, { mode: 'branch', name: 'task-loop-ANT-11' }]) {
+  for (const placement of [undefined, { mode: 'current' }, { mode: 'branch', name: 'task-loop-ANT-11' }, { mode: 'current', checkout: 'E:/r/code' }, { mode: 'branch', name: 'task-loop-ANT-11', checkout: 'E:/r/code' }]) {
     const { calls } = await run(withKey(placement ? { placement } : {}), {
       plan: () => plan({ testModes: ['unit'], branch: 'task-loop-ANT-11' }),
       'run-tests': [{ ...FAIL }, { ...PASS }],
@@ -1563,7 +1563,8 @@ test('ANT-38: current and branch prompts carry PLACEMENT and no worktree fields;
       assert.match(c.prompt, /^PLACEMENT: /m, label)
       assert.doesNotMatch(c.prompt, /^ROOT: /m, label)
       assert.doesNotMatch(c.prompt, /^REPO: /m, label)
-      assert.doesNotMatch(c.prompt, /^CHECKOUT: /m, label)
+      if (placement && placement.checkout) assert.match(c.prompt, /^CHECKOUT: E:\/r\/code$/m, label)
+      else assert.doesNotMatch(c.prompt, /^CHECKOUT: /m, label)
       assert.doesNotMatch(c.prompt, /anthill --root '[^<]/, label)
       if (c.stage !== 'plan') assert.match(c.prompt, /^WORK DIRECTORY: \.anthill\/backlog\/work\/ANT-11$/m, label)
     }
@@ -1673,4 +1674,48 @@ test('ANT-38: spec doc and changelog state worktree placement', () => {
   assert.match(DOC, /F-TL-L11/)
   assert.doesNotMatch(DOC, /not yet supported/)
   assert.match(CHANGELOG, /Unreleased[\s\S]*?worktree/)
+})
+
+test('ANT-38: checkout is accepted for current and branch and trimmed', async () => {
+  for (const [checkout, want] of [['E:/r/code', 'E:/r/code'], ['E:\\r\\code', 'E:\\r\\code'], ['/e/r/code', '/e/r/code'], ['/tmp/code/', '/tmp/code'], ['E:/r/code/', 'E:/r/code']]) {
+    for (const placement of [{ mode: 'current', checkout }, { mode: 'branch', name: 'task-loop-ANT-11', checkout }]) {
+      const { r, calls } = await run(withKey({ placement }), { plan: () => plan({ branch: 'task-loop-ANT-11' }) })
+      assert.equal(r.outcome, 'delivered', JSON.stringify(placement))
+      assert.ok(calls[0].prompt.includes(`
+CHECKOUT: ${want}
+`), JSON.stringify(placement))
+    }
+  }
+})
+
+test('ANT-38: a bad checkout blocks with bad args placement.checkout and no agents', async () => {
+  for (const checkout of ['rel/code', '   ', 7, true, {}, "E:/r/it's"]) {
+    for (const base of [{ mode: 'current' }, { mode: 'branch', name: 'task-loop-ANT-11' }]) {
+      const placement = { ...base, checkout }
+      const { r, calls } = await run(withKey({ placement }))
+      assert.equal(r.outcome, 'blocked', JSON.stringify(placement))
+      assert.match(r.reason, /^bad args: placement\.checkout/, JSON.stringify(placement))
+      assert.equal(r.agents, 0)
+      assert.equal(calls.length, 0)
+    }
+  }
+})
+
+test('ANT-38: with a checkout, runs that stop before implement carry the CHECKOUT line', async () => {
+  for (const until of ['research', 'spec']) {
+    const { calls } = await run(withKey({ until, placement: { mode: 'current', checkout: 'E:/r/code' } }), { plan: () => plan({ wroteBriefSpec: false, branch: '' }) })
+    assert.ok(calls.length > 0)
+    for (const c of calls) assert.match(c.prompt, /^CHECKOUT: E:\/r\/code$/m, `${until} ${c.stage}`)
+  }
+})
+
+test('ANT-38: current and branch role contracts verify the branch with git -C CHECKOUT', async () => {
+  for (const placement of [{ mode: 'current', checkout: 'E:/r/code' }, { mode: 'branch', name: 'task-loop-ANT-11', checkout: 'E:/r/code' }]) {
+    const { calls } = await run(withKey({ placement }), { plan: () => plan({ testModes: ['unit'], branch: 'task-loop-ANT-11' }) })
+    assert.ok(calls[0].prompt.includes("git -C '<CHECKOUT>' branch --show-current"), 'plan')
+    assert.match(calls[0].prompt, /^CHECKOUT: E:\/r\/code$/m, 'plan')
+    for (const s of SWITCHERS) {
+      assert.ok(calls.find(c => c.stage === s).prompt.includes("git -C '<CHECKOUT>' branch --show-current"), s)
+    }
+  }
 })
