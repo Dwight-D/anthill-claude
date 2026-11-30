@@ -1060,3 +1060,42 @@ test('ANT-28: a runner Result: error blocks as environment without a classify ca
   assert.equal(r.fixRounds, 0)
   assert.deepEqual(r.controllerCommands, blockCmd(r.reason))
 })
+
+// ---------------------------------------------------------------- runner evidence is per-return (ANT-36)
+
+test('ANT-36: RUN_TESTS schema requires acceptanceChecks', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  const schema = calls.find(c => c.stage === 'run-tests').opts.schema
+  assert.ok(schema.required.includes('acceptanceChecks'))
+  assert.equal(schema.properties.acceptanceChecks.type, 'array')
+})
+
+test('ANT-36: an empty acceptanceChecks on the last runner return drops an earlier failing check', async () => {
+  const { r } = await run(withKey(), {
+    plan: tested,
+    'run-tests': c => (c.n === 1 ? { ...FAIL, acceptanceChecks: [CHECK_BAD] } : { ...PASS, ...DELIVERED, acceptanceChecks: [] }),
+  })
+  assert.equal(r.outcome, 'delivered')
+  assert.equal(r.fixRounds, 1)
+  assert.deepEqual(r.evidence.acceptance, { by: 'test-runner', checks: [] })
+})
+
+test('ANT-36: a missing acceptanceChecks array on the last runner return yields empty checks, not stale ones', async () => {
+  const { r } = await run(withKey(), {
+    plan: tested,
+    'run-tests': c => (c.n === 1 ? { ...FAIL, acceptanceChecks: [CHECK_BAD] } : { ...PASS, ...DELIVERED }),
+  })
+  assert.equal(r.outcome, 'delivered')
+  assert.deepEqual(r.evidence.acceptance.checks, [])
+})
+
+test('ANT-36: evidence holds only the last runner return checks and tests across fix rounds', async () => {
+  const other = { ...CHECK_OK, check: 'second check', command: 'OTHER-CMD' }
+  const { r } = await run(withKey(), {
+    plan: tested,
+    'run-tests': c => (c.n === 1 ? { ...FAIL, acceptanceChecks: [CHECK_BAD, CHECK_OK] } : { ...PASS, ...DELIVERED, acceptanceChecks: [other] }),
+  })
+  assert.equal(r.outcome, 'delivered')
+  assert.deepEqual(r.evidence.acceptance, { by: 'test-runner', checks: [other] })
+  assert.ok(!JSON.stringify(r.evidence).includes('FAILED-TEST-NAME'))
+})
