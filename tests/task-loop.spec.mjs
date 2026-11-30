@@ -851,8 +851,8 @@ test('ANT-22: implementer contract: create and check out task-loop-<KEY>, confir
   assert.doesNotMatch(p, /never commit on `?main/)
   assert.match(p, /Branch and commit policy/)
   assert.match(p, /git branch --show-current/)
-  assert.match(p, /base branch/)
-  assert.match(p, /check the recorded base branch back out/)
+  assert.doesNotMatch(p, /base branch/)
+  assert.doesNotMatch(p, /back out/)
 })
 
 test('ANT-22: test-writer and test-runner contracts: same work branch, verified before committing/running', async () => {
@@ -863,7 +863,8 @@ test('ANT-22: test-writer and test-runner contracts: same work branch, verified 
     assert.doesNotMatch(p, /never commit on `?main/, s)
     assert.match(p, /Branch and commit policy/, s)
     assert.match(p, /git branch --show-current/, s)
-    assert.match(p, /check the recorded base branch back out/, s)
+    assert.doesNotMatch(p, /base branch/, s)
+    assert.doesNotMatch(p, /back out/, s)
   }
 })
 
@@ -924,35 +925,18 @@ test('ANT-27: no stage prompt names task-loop-<KEY> or a never-commit-on-main ru
   }
 })
 
-test('ANT-27: implementer, test-writer, test-runner point at the bindings policy verbatim and record the base branch', async () => {
+test('ANT-27: implementer, test-writer, test-runner point at the bindings commit conventions', async () => {
   const { calls } = await run(withKey(), { plan: tested })
   for (const s of ['implement', 'write-tests', 'run-tests']) {
     const p = calls.find(c => c.stage === s).prompt
     assert.match(p, /Branch and commit policy/, s)
     assert.match(p, /\.anthill\/task-loop\/bindings\.md/, s)
-    assert.match(p, /verbatim/, s)
-    assert.match(p, /base branch/, s)
   }
 })
 
-test('ANT-27: return-to-base rule covers blocked/escalate and states no switch when the policy commits on the base branch', async () => {
-  const { calls } = await run(withKey(), { plan: tested })
-  for (const s of ['implement', 'write-tests', 'run-tests']) {
-    const p = calls.find(c => c.stage === s).prompt
-    assert.match(p, /blocked(,| or) (or )?escalate/, s)
-    assert.match(p, /commits on the base branch, do not switch/, s)
-  }
-})
-
-test('ANT-27: implementer returns the branch its commits landed on', async () => {
+test('ANT-27: implementer returns the branch it confirmed', async () => {
   const { calls } = await run(withKey())
-  assert.match(calls.find(c => c.stage === 'implement').prompt, /`branch` the branch your commits landed on/)
-})
-
-test('ANT-27: spec doc states the return-to-base rule and the changelog has an entry', () => {
-  assert.match(DOC, /check(s)?\s+the\s+recorded\s+base\s+branch\s+back/)
-  assert.match(DOC, /no\s+switch|do(es)?\s+not\s+switch/i)
-  assert.match(CHANGELOG, /Unreleased[\s\S]*?base branch/)
+  assert.match(calls.find(c => c.stage === 'implement').prompt, /`branch`/)
 })
 
 // ---------------------------------------------------------------- ANT-28: instructions.md, misrouted, CLASSIFY routing, runner error
@@ -1098,4 +1082,144 @@ test('ANT-36: evidence holds only the last runner return checks and tests across
   assert.equal(r.outcome, 'delivered')
   assert.deepEqual(r.evidence.acceptance, { by: 'test-runner', checks: [other] })
   assert.ok(!JSON.stringify(r.evidence).includes('FAILED-TEST-NAME'))
+})
+
+// ---------------------------------------------------------------- ANT-35: placement
+
+const SWITCHERS = ['implement', 'write-tests', 'run-tests']
+
+test('ANT-35: placement valid shapes are accepted: omitted, null, current, branch with a name', async () => {
+  for (const placement of [undefined, null, { mode: 'current' }, { mode: 'branch', name: 'task-loop-ANT-11' }]) {
+    const { r } = await run(withKey(placement === undefined ? {} : { placement }), { plan: () => plan({ branch: 'task-loop-ANT-11' }) })
+    assert.equal(r.outcome, 'delivered', JSON.stringify(placement))
+  }
+})
+
+test('ANT-35: placement bad shapes block with bad args and no agents', async () => {
+  const bad = [
+    { mode: 'branch' }, { mode: 'branch', name: '' }, { mode: 'branch', name: '   ' }, { mode: 'branch', name: 7 },
+    { mode: 'nope' }, {}, 'branch', 5, [],
+    { mode: 'worktree' }, { mode: 'worktree', name: 'w', path: '/tmp/w' },
+  ]
+  for (const placement of bad) {
+    const { r, calls } = await run(withKey({ placement }))
+    assert.equal(r.outcome, 'blocked', JSON.stringify(placement))
+    assert.match(r.reason, /^bad args/, JSON.stringify(placement))
+    assert.equal(r.heldClaim, false)
+    assert.deepEqual(r.controllerCommands, [])
+    assert.equal(r.agents, 0)
+    assert.equal(calls.length, 0)
+  }
+})
+
+test('ANT-35: plan prompt carries the resolved placement (current and branch)', async () => {
+  let x = await run(withKey())
+  assert.match(x.calls[0].prompt, /current/)
+  x = await run(withKey({ placement: { mode: 'branch', name: 'my-branch-xyz' } }))
+  assert.match(x.calls[0].prompt, /my-branch-xyz/)
+})
+
+test('ANT-35: plan schema requires a string branch', async () => {
+  const { calls } = await run(withKey())
+  const s = calls[0].opts.schema
+  assert.ok(s.required.includes('branch'))
+  assert.equal(s.properties.branch.type, 'string')
+})
+
+test('ANT-35: the plan branch is passed as EXPECTED BRANCH to implementer, test-writer, test-runner', async () => {
+  const { calls } = await run(withKey(), { plan: () => plan({ testModes: ['unit'], branch: 'exp-branch-1' }) })
+  for (const s of SWITCHERS) {
+    assert.match(calls.find(c => c.stage === s).prompt, /EXPECTED BRANCH: exp-branch-1/, s)
+  }
+})
+
+test('ANT-35: the trivial-path implementer prompt carries the expected branch', async () => {
+  const { calls } = await run(withKey(), { plan: () => plan({ branch: 'exp-branch-2' }) })
+  assert.match(calls.find(c => c.stage === 'implement').prompt, /EXPECTED BRANCH: exp-branch-2/)
+})
+
+test('ANT-35: plan and classify prompts carry no EXPECTED BRANCH', async () => {
+  const { calls } = await run(withKey(), {
+    plan: () => plan({ testModes: ['unit'], branch: 'exp-branch-3' }),
+    'run-tests': [{ ...FAIL, ...NOT_DELIVERING }, { ...PASS, ...DELIVERED }],
+  })
+  assert.ok(calls.some(c => c.stage === 'classify'))
+  for (const c of calls.filter(c => ['classify', 'plan'].includes(c.stage))) {
+    assert.doesNotMatch(c.prompt, /EXPECTED BRANCH/, c.stage)
+  }
+})
+
+test('ANT-35: role contracts verify with git branch --show-current and block on mismatch', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  for (const s of SWITCHERS) {
+    const p = calls.find(c => c.stage === s).prompt
+    assert.match(p, /git branch --show-current/, s)
+    assert.match(p, /placement mismatch: expected <x>, found <y>/, s)
+  }
+})
+
+test('ANT-35: role contracts forbid creating or switching branches and name no branch', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  for (const s of SWITCHERS) {
+    const p = calls.find(c => c.stage === s).prompt
+    assert.match(p, /Never create, check out or switch a branch/, s)
+    assert.doesNotMatch(p, /task-loop-<KEY>/, s)
+    assert.doesNotMatch(p, /base branch/, s)
+    assert.doesNotMatch(p, /back out/, s)
+    assert.doesNotMatch(p, /do not switch/, s)
+  }
+})
+
+test('ANT-35: plan contract blocks on placement mismatch and never switches', async () => {
+  const { calls } = await run(withKey({ placement: { mode: 'branch', name: 'want-this' } }))
+  assert.match(calls[0].prompt, /placement mismatch: expected <name>, found <current>/)
+  assert.match(calls[0].prompt, /Never create or switch a branch/)
+})
+
+test('ANT-35: a plan block for placement mismatch ends the run blocked with that reason and no role runs', async () => {
+  const reason = 'placement mismatch: expected want-this, found main'
+  const { r, stages } = await run(withKey({ placement: { mode: 'branch', name: 'want-this' } }), {
+    plan: () => plan({ status: 'blocked', reason, branch: '' }),
+  })
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /placement mismatch: expected want-this, found main/)
+  assert.deepEqual(stages, ['plan'])
+})
+
+test('ANT-35: a role returning blocked placement mismatch ends the run blocked with that reason', async () => {
+  const reason = 'placement mismatch: expected a, found b'
+  const { r } = await run(withKey(), {
+    plan: () => plan({ branch: 'a' }),
+    implement: { ...ok({ buildGate: gate(), commits: [], branch: 'b', ...NOT_DELIVERING }), status: 'blocked', reason },
+  })
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /placement mismatch: expected a, found b/)
+})
+
+test('ANT-35: return value reports placement mode and branch', async () => {
+  let x = await run(withKey(), { plan: () => plan({ branch: 'cur-branch' }) })
+  assert.equal(x.r.placement.mode, 'current')
+  assert.equal(x.r.placement.branch, 'cur-branch')
+  x = await run(withKey({ placement: { mode: 'branch', name: 'task-loop-ANT-11' } }), {
+    plan: () => plan({ branch: 'task-loop-ANT-11' }),
+    implement: c => ({ ...ok({ buildGate: gate(), commits: ['i'], branch: 'task-loop-ANT-11' }), ...(c.prompt.includes('DELIVER: yes') ? DELIVERED : NOT_DELIVERING) }),
+  })
+  assert.equal(x.r.placement.mode, 'branch')
+  assert.equal(x.r.placement.branch, 'task-loop-ANT-11')
+  assert.equal(x.r.branch, 'task-loop-ANT-11')
+})
+
+test('ANT-35: placement is reported when the run ends early (until spec)', async () => {
+  const { r } = await run(withKey({ until: 'spec', placement: { mode: 'branch', name: 'b1' } }), { plan: () => plan({ branch: 'b1' }) })
+  assert.equal(r.placement.mode, 'branch')
+  assert.equal(r.placement.branch, 'b1')
+})
+
+test('ANT-35: spec doc and changelog state placement; base-branch record text is gone', () => {
+  assert.match(DOC, /placement/)
+  assert.match(DOC, /EXPECTED BRANCH/)
+  assert.match(DOC, /placement mismatch/)
+  assert.doesNotMatch(DOC, /recorded\s+base\s+branch/)
+  assert.match(CHANGELOG, /Unreleased[\s\S]*?placement/)
+  assert.doesNotMatch(SRC, /base branch/)
 })
