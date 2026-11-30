@@ -687,7 +687,7 @@ const WRITE_TESTS = { type: 'object', required: ['status', 'reason', 'summary', 
     compileGate: GATE, files: { type: 'array', items: STR }, commits: { type: 'array', items: STR },
     escalation: ESCALATION } }
 
-const RUN_TESTS = { type: 'object', required: ['result', 'summary', 'runs', 'delivery'],
+const RUN_TESTS = { type: 'object', required: ['result', 'summary', 'runs', 'delivery', 'acceptanceChecks'],
   properties: { result: { enum: ['pass', 'fail', 'error'] }, summary: STR,
     runs: { type: 'array', items: { type: 'object', required: ['recipe', 'command', 'exitCode', 'passed', 'failed'],
       properties: { recipe: STR, command: STR, exitCode: { type: 'integer' },
@@ -866,7 +866,7 @@ async function runTests(deliver) {
   if (!r) throw stop('blocked', { reason: 'run-tests: agent died' })
   if (r.result === 'pass' && failedCheck(r)) r = { ...r, result: 'fail' }   // F-TL-D06
   out.evidence.tests = { by: 'test-runner', result: r.result, runs: r.runs }
-  recordChecks(r, 'test-runner')
+  out.evidence.acceptance = { by: 'test-runner', checks: Array.isArray(r.acceptanceChecks) ? r.acceptanceChecks : [] }
   return r
 }
 
@@ -1007,8 +1007,12 @@ Notes on the script:
   earlier launch; the delivering agent reads them from `api.md` /
   `tests.md`, which are the durable source.
 - `out.evidence.acceptance` comes from the delivering role's return (the
-  implementer on the trivial path, the test-runner on the tested path) and is
-  absent when the return carries no `acceptanceChecks`.
+  implementer on the trivial path, the test-runner on the tested path). On the
+  trivial path it is absent when the return carries no `acceptanceChecks`. On
+  the tested path `acceptanceChecks` is required on every test-runner return
+  (an empty array when the item names none), and each runner return replaces
+  `out.evidence.tests` and `out.evidence.acceptance`: no check from an earlier
+  fix round survives.
 
 ### 3.13 The plan stage contract (lead)
 

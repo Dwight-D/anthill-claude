@@ -69,7 +69,7 @@ const WRITE_TESTS = { type: 'object', required: ['status', 'reason', 'summary', 
     compileGate: GATE, files: { type: 'array', items: STR }, commits: { type: 'array', items: STR },
     escalation: ESCALATION } }
 
-const RUN_TESTS = { type: 'object', required: ['result', 'summary', 'runs', 'delivery'],
+const RUN_TESTS = { type: 'object', required: ['result', 'summary', 'runs', 'delivery', 'acceptanceChecks'],
   properties: { result: { enum: ['pass', 'fail', 'error'] }, summary: STR,
     runs: { type: 'array', items: { type: 'object', required: ['recipe', 'command', 'exitCode', 'passed', 'failed'],
       properties: { recipe: STR, command: STR, exitCode: { type: 'integer' },
@@ -211,7 +211,7 @@ async function runTests(mode) {
   if (!r) throw stop('blocked', { reason: 'run-tests: agent died' })
   if (r.result === 'pass' && failedCheck(r)) r = { ...r, result: 'fail' }
   out.evidence.tests = { by: 'test-runner', result: r.result, runs: r.runs }
-  recordChecks(r, 'test-runner')
+  out.evidence.acceptance = { by: 'test-runner', checks: Array.isArray(r.acceptanceChecks) ? r.acceptanceChecks : [] }
   lastReport = r
   return r
 }
