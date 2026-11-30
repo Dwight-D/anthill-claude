@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
 
 - task-loop (ANT-49): a launch without a `placement` argument runs preflight with `--placement current`, so a run that reaches implement gets the checked-out branch as `start.placement.branch` and a non-empty expected branch. Research and spec runs still pass no placement flag.
 - now-pane (ANT-47): a NEEDS REVIEW (n) section lists every item waiting for a person, one row per item with key, status, claimant, age, the review reason (`validation`, `research-review`, `spec-review`, `escalated`, `blocked`) and the file to review. It reads `anthill backlog list --review --json`. Items in the review list leave ACTIVE and VALIDATION, and blocked items get rows instead of the bare `BLOCKED (n)` count. Needs a CLI that carries `list --review` (ANT-46; released after 0.5.0); with an older CLI the command fails and ACTIVE, VALIDATION and `BLOCKED (n)` render as before.
