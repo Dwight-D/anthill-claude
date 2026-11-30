@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0
+
+- agents: the task loop's types are renamed `loop-thinker`, `loop-coder`, `loop-researcher`, `loop-frontend-tester`; `explorer` and `sheets` keep their names. The workflow references the new names.
+- agents: worker types `coder`, `thinker`, `researcher` for hand-written briefs (supervisor workers, ad-hoc subagents): the loop type's tools plus SendMessage, with the framework's `autonomous` skill preloaded. Their descriptions say which briefs they fit, so a spawning model picks them over `general-purpose`.
+- explore: spawns `anthill-claude:explorer` (haiku, `worker-explore` preloaded) instead of the built-in `Explore` agent.
+
 ## 0.9.1
 
 - task-loop: the role contracts carry no rule about which tool writes files. Encoding is guarded at commit time: `.githooks/pre-commit` rejects staged text that is not valid UTF-8 or that adds a U+FFFD replacement character, and `.gitattributes` normalises line endings to LF. Enable the hook once per clone: `git config core.hooksPath .githooks`.
