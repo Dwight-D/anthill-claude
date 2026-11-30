@@ -6,13 +6,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 
-const SRC = readFileSync(new URL('../workflows/task-loop.js', import.meta.url), 'utf8')
+const SRC = readFileSync(new URL('../workflows/task-loop.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
   .replace(/^export const meta = ([\s\S]*?\n}\n)/m, 'const meta = $1')
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const body = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', SRC)
-const DOC = readFileSync(new URL('../docs/specs/spec-task-loop.md', import.meta.url), 'utf8')
-const CHANGELOG = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8')
-const README = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+const DOC = readFileSync(new URL('../docs/specs/spec-task-loop.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const CHANGELOG = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const README = readFileSync(new URL('../README.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 
 const KEY = 'ANT-11'
 const HANDLE = `task-loop:${KEY}`
