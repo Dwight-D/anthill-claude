@@ -2,11 +2,11 @@
 
 **Feature:** `task-loop`
 **Repos:** `anthill-claude` (workflow, agent types, role contracts), `anthill-cli` (stage field, work directory verbs), `anthill-fw` (`delegate` skill, supervisor edits, templates)
-**Plugin version:** 0.7.0 (wave 1), 0.8.0 (wave 5)
+**Plugin version:** 0.12.0
 **Backlog item:** ANT-11 (GitHub `Dwight-D/anthill#8`)
-**Status:** Specified 2026-11-29. Wave 1 released (plugin 0.7.0), verification pending; waves 2–6 not implemented.
+**Status:** Implemented. The workflow `workflows/task-loop.js`, the agent types, the CLI work-directory verbs and the framework skills exist and are in use. §8 records the build-out history.
 **Route spec:** `docs/specs/spec-item-plan.md` (plan fields on the item, preflight, plan stage, resume rules); this document states the loop that obeys it.
-**Design record:** `.anthill/supervisor/scratchpad/2026-11-29-task-loop-design.md` in the Anthill parent installation (findings F1–F11, decisions D1–D5, probes P1–P4).
+**Design record:** `.anthill/supervisor/scratchpad/2026-11-29-task-loop-design.md` in the Anthill parent installation (findings F1–F11, decisions D1–D5, probes P1–P4); the build-out is recorded in §8.
 
 The task loop carries ONE backlog item from its starting point to delivery.
 It is a saved Claude Code Workflow script, `task-loop`, shipped in the
@@ -118,10 +118,9 @@ verified 2026-11-29) and probes:
   (preloaded) (F6). Probe P1 confirmed per-call `model`, a built-in
   `agentType`, file-writing agents, branching on structured returns and
   concurrent runs; P2 confirmed slot skipping.
-- **Not yet verified (P4):** launching a plugin-shipped workflow by name with
-  `args` from a skill, and resolving a plugin agent as `agentType` inside a
-  workflow. Wave 1 (§8) exists to verify both before anything depends on
-  them.
+- **Verified (P4):** a plugin-shipped workflow launches by name with `args`
+  from a skill, and a plugin agent resolves as `agentType` inside a workflow
+  (§8, wave 1).
 
 ### 1.4 Cost
 
@@ -146,7 +145,7 @@ steps that one role can do in one call:
 Resulting agent starts per run:
 
 Start cost per type: `explorer` 9.1k (measured); `loop-thinker` ~9k, `loop-coder`
-~13k, `loop-researcher` ~11k (estimates, measured in wave 5).
+~13k, `loop-researcher` ~11k (estimates).
 
 | Situation | Agents (type) | Count | Start cost |
 |---|---|---|---|
@@ -664,11 +663,11 @@ its reviser on `revise` is the lead.
 
 ### 3.7 Fix loop
 
-- **F-TL-F01** On a `fail` or `error` report the lead classifies the cause:
+- **F-TL-F01** On a `fail` report the lead classifies the cause:
   `product-bug` (the implementation contradicts the spec or acceptance),
   `test-bug` (a test contradicts the spec, `api.md` or acceptance),
   `environment` (the run could not execute: resource down, recipe broken),
-  `unclear`. A failing acceptance check is never `test-bug`.
+  `unclear`. A report with `Result: error` is never classified (F-TL-F04). A failing acceptance check is never `test-bug`.
 - **F-TL-F02** `product-bug` → the implementer runs with the report and the
   lead's instructions, rewrites `api.md`; `test-bug` → the test writer runs
   with the report, rewrites `tests.md`; then the runner runs again,
@@ -718,8 +717,11 @@ its reviser on `revise` is the lead.
 - **F-TL-F04** `environment` ends the run with `outcome: blocked`, with a
   `block` command carrying the lead's reason in `controllerCommands`. `unclear` ends it with
   `outcome: escalate`. A test-runner report with `Result: error` (the run
-  could not execute) is `environment` by definition: the run ends
-  `outcome: blocked` without a classify call.
+  could not execute) is `environment` by definition: a fresh `error` report
+  ends the run `outcome: blocked` without a classify call. An `error` report
+  (or an unparseable one) stored from an earlier launch is not classified
+  either: the next launch re-runs the tests (F-TL-S08, F-IP-R02). Only a
+  `fail` report reaches the classifier.
 - **F-TL-F05** The fix rounds' implementer never receives test commands; it
   receives the failing test names and assertion excerpts as observations to
   fix against the spec.
@@ -1306,8 +1308,8 @@ costs (§1.4); roles decide what it may do and what it must return.
 - `sheets` exists for spreadsheet work outside the loop (CSV to Excel or
   Google Sheets); its MCP tools exist only when the Google Sheets connector
   is on in the launching session.
-- Estimated costs are measured in wave 5 against the 37.6k start of a
-  general-purpose subagent.
+- Costs are estimates against the 37.6k start of a general-purpose
+  subagent.
 
 ### 4.2 Role → type → model
 
@@ -1923,8 +1925,8 @@ task loop (delegate skill)."
   run the build gate).
 - Workflow-spawned agents do not pass through this hook (the hook matches
   `Agent|SendMessage` only, `:9`); the loop enforces roles by construction.
-  Whether a workflow's agents trigger `PreToolUse` on `Agent` at all is
-  checked in wave 1; if they do, the loop's prompts carry `ROLE` lines too.
+  If a workflow's agents trigger `PreToolUse` on `Agent`, the loop's prompts
+  carry `ROLE` lines too.
 
 ### 6.4 Brief template (`anthill-fw/.anthill/supervisor/brief-template.md`)
 
@@ -2049,37 +2051,36 @@ push. The branch is the launch `placement` argument, not a bindings entry.>
 
 ### 7.1 Files
 
-Add:
+Plugin files that carry the loop:
 - `workflows/task-loop.js` — §3.12.
-- `agents/thinker.md`, `coder.md`, `researcher.md`, `frontend-tester.md`,
-  `sheets.md` — agent types, §4.1. `agents/explorer.md` (shipped in wave 1)
-  is modified: its body becomes the type frame (F-TL-A02); its explore-role
-  rules move into `roleContract('explorer')`.
+- `agents/` — the agent types of §4.1: `thinker.md`, `coder.md`,
+  `researcher.md`, `sheets.md`, `explorer.md`, and the loop's role types
+  `loop-thinker.md`, `loop-coder.md`, `loop-researcher.md`,
+  `loop-frontend-tester.md`. Each body is the type frame (F-TL-A02); role
+  rules live in `roleContract(role)` in the script.
+- `skills/worker-explore/SKILL.md` — carries the `REPORT TO` exception
+  (§7.2).
 - `tests/task-loop.spec.mjs` — loads `workflows/task-loop.js` as text,
   strips the `export const meta` line, and runs the body in a stub harness
   (`agent`, `phase`, `log`, `args` injected) with scripted agent returns, to
   check control flow: preset resolution, slot skipping, the brief spec
   written in the plan call (and the fallback lead call), trivial path with
   implementer evidence and controller deliver command, tested path with
-  runner evidence only on pass, refresh calls (F-TL-D05), each gate mode, fix-loop bounds and
-  classification routing, acceptance checks on both paths (F-TL-D06), hard stops with and without the claim,
+  runner evidence only on pass, refresh calls (F-TL-D05), each gate mode,
+  fix-loop bounds and classification routing, acceptance checks on both
+  paths (F-TL-D06), hard stops with and without the claim,
   `controllerCommands` per outcome, the agent counts of §1.4 (3 and 5), and
   the return shape. Run by `node --test tests/`
-  (`anthill-claude/tests/index.js:1-10`).
-- `tests/agents.spec.mjs` — every `agents/*.md` parses, has exactly the
-  §4.1 tools and skills, lists neither `Skill` nor `Agent`, and its body is
-  the type frame (F-TL-A02). `tests/task-loop.spec.mjs` also checks that
-  `ROLES` maps every role to a shipped type, that each `roleContract(role)`
-  starts with the common frame (F-TL-A05) and contains the role's must-not
-  lines (the implementer's no-test rule, F-TL-F06 for lead and test-writer),
+  (`anthill-claude/tests/index.js`).
+- `tests/agents.spec.mjs` — every `agents/*.md` parses, has the §4.1 tools
+  and skills, lists neither `Skill` nor `Agent`, and its body is the type
+  frame (F-TL-A02). `tests/task-loop.spec.mjs` also checks that `ROLES`
+  maps every role to a shipped type, that each `roleContract(role)` starts
+  with the common frame (F-TL-A05) and contains the role's must-not lines,
   and that a `ui-flow` item runs the test-runner on `frontend-tester`.
-
-Modify:
-- `skills/worker-explore/SKILL.md` — §7.2.
-- `.claude-plugin/plugin.json` (`:3-4`) — `version`; description appends
-  "the task-loop workflow and its agent types".
-- `README.md` — a `task-loop` feature section.
-- `CHANGELOG.md`.
+- `.claude-plugin/plugin.json` — `version`; the description names the
+  task-loop workflow and its agent types.
+- `README.md` — a `task-loop` feature section; `CHANGELOG.md`.
 
 ### 7.2 `worker-explore` report path
 
@@ -2100,9 +2101,10 @@ gains a row-with-stage case.
 
 ---
 
-## 8. Implementation waves
+## 8. Build-out history (waves 1–6)
 
-Each wave lands on a branch in its repo, path-scoped commits tagged ANT-11.
+This section is the record of how the loop was built; all six waves are
+done. Each wave landed on a branch in its repo, path-scoped commits tagged ANT-11.
 
 **Wave 1 — P4 probe slice (`anthill-claude`).** Status: released
 2026-11-29 as plugin 0.7.0; verified 2026-11-29. Results: the launch name
@@ -2230,7 +2232,7 @@ exception in `worker-explore` and Write granted to the explorer, restricted
 by prompt to that path (§7.2); (b) the explorer stays strictly read-only and
 returns its report in the schema, and the next working agent writes it to
 `context.md` (report text passes through the script; a second role touches
-the explorer's output). **Recommendation: (a)** — one agent, one contract; wave 1 confirms
+the explorer's output). **Recommendation: (a)** — one agent, one contract; wave 1 confirmed
 it. This spec is written for (a).
 
 **Q3. A mechanical check on runner evidence.** Status verbs record and
@@ -2240,7 +2242,7 @@ and the runner-only delivery (§6.1, §3.9); (b) additionally a `validate`
 rule `runner-evidence` that reports an item in `validation` or `done` whose
 work directory has a filled `tests` slot but no `test-report` with
 `Result: pass`, and `close --done` printing that rule's finding as a warning.
-**Recommendation: (b)** as a follow-up after wave 6: it makes issue 8's third
+**Recommendation: (b)** as a follow-up: it makes issue 8's third
 acceptance line machine-visible without turning a status verb into a gate.
 
 **Q4. Work directory after close.** Options: (a) keep it until removed by
@@ -2265,7 +2267,7 @@ controller grant itself authority.
 skill still hands an item to one worker that implements and tests alone.
 Options: (a) leave it; (b) make main-session `dispatch` call `delegate`;
 the `dispatch-loop` tier, a subagent, cannot (F2). **Recommendation: (b)**
-as a follow-up after wave 6, with `dispatch-receive` kept for subagent
+as a follow-up, with `dispatch-receive` kept for subagent
 dispatchers until a launcher path exists.
 
 **Q8. Enforcing narrower role rules on a shared type.** The implementer,
