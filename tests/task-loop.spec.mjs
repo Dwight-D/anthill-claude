@@ -908,3 +908,47 @@ test('ANT-22: the script does not validate the branch name', async () => {
   assert.equal(r.outcome, 'delivered')
   assert.equal(r.branch, 'whatever')
 })
+
+// ---------------------------------------------------------------- ANT-27: branch policy from bindings
+
+const DOC = readFileSync(new URL('../docs/specs/spec-task-loop.md', import.meta.url), 'utf8')
+const CHANGELOG = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8')
+
+test('ANT-27: no stage prompt names task-loop-<KEY> or a never-commit-on-main rule', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  for (const c of calls) {
+    assert.doesNotMatch(c.prompt, /task-loop-<KEY>/, c.stage)
+    assert.doesNotMatch(c.prompt, /never commit on `?main/, c.stage)
+  }
+})
+
+test('ANT-27: implementer, test-writer, test-runner point at the bindings policy verbatim and record the base branch', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  for (const s of ['implement', 'write-tests', 'run-tests']) {
+    const p = calls.find(c => c.stage === s).prompt
+    assert.match(p, /Branch and commit policy/, s)
+    assert.match(p, /\.anthill\/task-loop\/bindings\.md/, s)
+    assert.match(p, /verbatim/, s)
+    assert.match(p, /base branch/, s)
+  }
+})
+
+test('ANT-27: return-to-base rule covers blocked/escalate and states no switch when the policy commits on the base branch', async () => {
+  const { calls } = await run(withKey(), { plan: tested })
+  for (const s of ['implement', 'write-tests', 'run-tests']) {
+    const p = calls.find(c => c.stage === s).prompt
+    assert.match(p, /blocked or escalate/, s)
+    assert.match(p, /commits on the base branch, do not switch/, s)
+  }
+})
+
+test('ANT-27: implementer returns the branch its commits landed on', async () => {
+  const { calls } = await run(withKey())
+  assert.match(calls.find(c => c.stage === 'implement').prompt, /`branch` the branch your commits landed on/)
+})
+
+test('ANT-27: spec doc states the return-to-base rule and the changelog has an entry', () => {
+  assert.match(DOC, /check(s)? the recorded base branch back/)
+  assert.match(DOC, /no switch|do(es)? not switch/i)
+  assert.match(CHANGELOG, /Unreleased[\s\S]*?base branch/)
+})
