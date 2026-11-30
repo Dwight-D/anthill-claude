@@ -126,11 +126,7 @@ function resolveArgs(raw) {
       roles[role][field] = v
     }
   }
-  const startAt = r.startAt === undefined || r.startAt === null ? '' : r.startAt
-  if (startAt !== '' && !['implement', 'write-tests', 'run-tests'].includes(startAt)) return { error: `startAt ${typeof startAt === 'string' ? startAt : JSON.stringify(startAt)}` }
-  if (startAt === 'implement' && !['implement', 'end'].includes(until)) return { error: `startAt implement is beyond until ${until}` }
-  if ((startAt === 'write-tests' || startAt === 'run-tests') && until !== 'end') return { error: `startAt ${startAt} is beyond until ${until}` }
-  return { key: r.key, preset, until, gates, specDepth, research: p.research, roles, startAt }
+  return { key: r.key, preset, until, gates, specDepth, research: p.research, roles }
 }
 
 // Spec depth for an empty spec slot (F-TL-P02).
@@ -147,7 +143,6 @@ const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, 
               workDir: `.anthill/backlog/work/${KEY}`,
               models: Object.fromEntries(Object.entries(a.roles).map(([k, v]) => [k, v.model])) }
 const classifications = []
-const misroutes = []
 let lastReport = null
 const handle = () => `task-loop:${KEY}`
 const dir = () => `.anthill/backlog/work/${KEY}`
@@ -239,19 +234,10 @@ try {
   out.testModes = plan.testModes
   const tested = plan.testModes.some(m => TESTED.includes(m))
   out.path = tested ? 'tested' : 'trivial'
-  const jump = a.startAt
-  if (jump) {
-    if ((jump === 'write-tests' || jump === 'run-tests') && !tested)
-      throw stop('blocked', { reason: `bad args: startAt ${jump} needs a tested path` })
-    const need = jump === 'implement' ? ['spec'] : jump === 'write-tests' ? ['spec', 'api'] : ['api', 'tests']
-    const missing = need.filter(n => !s[n]).map(n => n === 'spec' ? 'spec.md' : n === 'api' ? 'api.md' : 'tests.md')
-    if (missing.length) throw stop('blocked', { reason: `bad args: startAt ${jump} needs ${missing.join(', ')}` })
-  }
   let ranSpec = false, specRole = 'spec-writer'
   if (!s.spec && plan.wroteBriefSpec) { s.spec = true; ranSpec = true; specRole = 'lead' }
 
   // ---- research ----
-  if (!jump) {
   const wantResearch = a.research === 'always' || (a.research === 'lead' && plan.needsResearch)
   let ranResearch = false
   if (wantResearch && !s.research) {
@@ -279,12 +265,10 @@ try {
   }
   await gate('spec', specRole, ranSpec, recorded)
   if (a.until === 'spec') throw stop('review', { stage: 'spec-review', reviewFile: `${dir()}/spec.md` })
-  }
 
   // ---- implement (delivers on the trivial path) ----
   const implDelivers = !tested && a.until === 'end'
-  if (jump !== 'write-tests' && jump !== 'run-tests') {
-  if (!s.api || jump === 'implement') {
+  if (!s.api) {
     phase('Implement')
     const impl = await run('implement', 'implementer', implementPrompt(null, implDelivers), IMPLEMENT, 'Implement')
     out.evidence.build = { by: 'implementer', ...impl.buildGate }
@@ -292,7 +276,6 @@ try {
     if (implDelivers) return delivered(impl, 'implementer')
   }
   if (a.until === 'implement') throw stop('review', { stage: 'implement', reviewFile: `${dir()}/api.md` })
-  }
   if (!tested) {                                            // api filled by an earlier launch (F-TL-D05)
     phase('Deliver')
     const d = await run('deliver', 'implementer', deliverOnlyPrompt('implementer'), IMPLEMENT, 'Deliver')
@@ -302,21 +285,23 @@ try {
 
   // ---- tests (the runner delivers on pass) ----
   phase('Test')
-  if (jump !== 'run-tests' && (!s.tests || jump === 'write-tests')) {
+  if (!s.tests) {
     const wt = await run('write-tests', 'test-writer', writeTestsPrompt(null), WRITE_TESTS, 'Test')
     out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
     s.tests = true
   }
-  if (!jump && s.testReport && plan.testReportResult === 'pass') {    // passed in an earlier launch (F-TL-D05)
+  if (s.testReport && plan.testReportResult === 'pass') {    // passed in an earlier launch (F-TL-D05)
     phase('Deliver')
     return delivered(await runTests('deliver-only'), 'test-runner')
   }
-  const fromDisk = !jump && s.testReport && (plan.testReportResult === 'fail' || plan.testReportResult === 'error')
+  const fromDisk = s.testReport && (plan.testReportResult === 'fail' || plan.testReportResult === 'error')
   let report = fromDisk ? { result: plan.testReportResult, fromDisk: true } : await runTests('on-pass')
   while (report.result !== 'pass') {
     if (out.fixRounds >= MAX_FIX_ROUNDS)
       throw stop('escalate', { reason: `tests still failing after ${MAX_FIX_ROUNDS} fix rounds`,
                                escalation: fixLoopEscalation(report) })
+    if (report.result === 'error')                           // the run could not execute: environment, no classify
+      throw stop('blocked', { reason: 'run-tests environment: the test run could not execute (Result: error)' })
     const c = await call('classify', 'lead', classifyPrompt(), CLASSIFY, 'Test')
     if (!c) throw stop('blocked', { reason: 'classify: agent died' })
     classifications.push(c)
@@ -326,9 +311,7 @@ try {
     if (c.cause === 'product-bug') {
       const impl = await run('implement', 'implementer', implementPrompt(c, false), IMPLEMENT, 'Test', true)
       if (impl.status === 'misrouted') {
-        misroutes.push({ reason: impl.reason, classification: c })
-        if (misroutes.length > 1)
-          throw stop('escalate', { reason: 'implement: misrouted twice', escalation: misrouteEscalation() })
+        out.fixRounds += 1                                   // the reroute is a fix round
         const wt = await run('write-tests', 'test-writer', writeTestsPrompt(c, impl.reason), WRITE_TESTS, 'Test')
         out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
       } else {
@@ -375,8 +358,7 @@ function planPrompt(args) {
     `HANDLE: ${handle()}`,
     `WORK DIRECTORY: ${dir()}`,
     `STAGE: plan`,
-    `RESOLVED ARGUMENTS: preset=${args.preset} until=${args.until} specDepth=${args.specDepth} research=${args.research} gates.research=${args.gates.research} gates.spec=${args.gates.spec} startAt=${args.startAt || 'none'}`,
-    `When startAt is not none, write no brief spec (wroteBriefSpec false).`,
+    `RESOLVED ARGUMENTS: preset=${args.preset} until=${args.until} specDepth=${args.specDepth} research=${args.research} gates.research=${args.gates.research} gates.spec=${args.gates.spec}`,
     `Spec depth rule for an empty spec slot: specDepth auto -> full when the requirements or research slot is filled, else brief; specDepth full or brief forces that depth. Write the brief spec only when the spec slot is empty, the depth resolves to brief and until is not research.`,
     `Follow your plan contract in order: work --init --json, claim, stage plan, copy the slot state, read the item and instructions and bindings, classify the test modes, then the brief spec.`,
   ].join('\n')
@@ -424,8 +406,7 @@ function writeTestsPrompt(c, misroutedReason) {
   if (c && misroutedReason) lines.push(
     `FIX ROUND ${out.fixRounds}: the implementer returned misrouted: ${misroutedReason}. The fix is a test edit.`,
     `Lead's instructions: ${c.instructions}`,
-    `Edit only the test files listed in tests.md.`,
-    `tests.md is at ${dir()}/tests.md.`)
+    `Edit only the test files listed in ${dir()}/tests.md.`)
   else if (c) lines.push(
     `FIX ROUND ${out.fixRounds}: the lead classified the last test report as a test bug.`,
     `Lead's instructions: ${c.instructions}`,
@@ -474,19 +455,6 @@ function fixLoopEscalation(report) {
   }
 }
 
-function misrouteEscalation() {
-  return {
-    question: `The implementer returned misrouted twice on ${KEY}. Who should fix the failing tests?`,
-    context: `Misroute reasons: ${misroutes.map(m => m.reason).join(' | ')}. Classifications: ${classifications.map(c => `${c.cause} (${c.rationale})`).join(' | ') || 'none'}. Report: ${dir()}/test-report.md.`,
-    options: [
-      { option: 'Relaunch with startAt: write-tests after the controller writes the test fix routing into instructions.md', tradeoff: 'costs one launch' },
-      { option: 'Relaunch with startAt: implement after the controller removes the test-editing requirement', tradeoff: 'the implementer may not satisfy the spec' },
-      { option: 'Block the item for a person', tradeoff: 'stops automated progress' },
-    ],
-    recommendation: 'Relaunch with startAt: write-tests after writing the test fix routing into instructions.md.',
-  }
-}
-
 function classifyEscalation(c) {
   return {
     question: `The cause of the failing tests on ${KEY} is unclear. How should the item proceed?`,
@@ -506,6 +474,7 @@ function roleContract(role) {
 - First command: \`anthill backlog stage <KEY> <stage> --by task-loop:<KEY>\` (the lead at plan: see the plan contract; a lead classifying or reviewing runs no stage command).
 - Read inputs through \`anthill backlog work <KEY> --json\`: use each slot's \`path\`. Never open \`*.attach\` files.
 - Write only the files your contract names. Run no \`anthill backlog\` verb except \`work\`, \`show\`, \`stage\` and those your contract names. \`block\`, \`close\`, \`release\` and \`approve\` are never yours: a hard stop is a \`blocked\` return, and the controller records it.
+- Read instructions.md when its slot is filled.
 - Never contact the user, never spawn agents, never launch workflows.
 - Return only the structured result. Use \`blocked\` with a reason when you cannot proceed. Use \`escalate\` with the full escalation body (question, context, options with trade-offs, recommendation) when a decision is beyond your authority.`
   const contracts = {
@@ -516,9 +485,9 @@ PLAN (your prompt's STAGE is plan), in this order:
 3. \`anthill backlog stage <KEY> plan --by task-loop:<KEY>\`, only when the recorded stage is empty or plan. A recorded research-review, spec-review or other stage stays in place.
 4. Copy each slots.<name>.filled boolean and the test-report result from the JSON into the schema. Copy, never infer.
 5. Read the item (\`anthill backlog show <KEY>\`), instructions.md when filled, and .anthill/task-loop/bindings.md. Classify the test modes into a non-empty set: none = no verify or none; build = only a compile or build check; manual = a human look only; unit, http, unity-play, ui-flow = tested modes. List in missingRecipes each tested mode that bindings has no recipe for. Set needsResearch when the item states open questions that no slot answers.
-6. Brief spec: Skip this step when RESOLVED ARGUMENTS names a startAt. wroteBriefSpec is false when skipped. Otherwise, when the spec slot is empty, the depth resolves to brief and until is not research, run \`anthill backlog stage <KEY> spec --by task-loop:<KEY>\` and write spec.md at depth brief from the item and instructions.md: first line \`# Spec — <KEY>\`, then \`Depth: brief\`, then the headings Goal, Design (approach hints, 1-10 lines), Files (each with one line of intent), Tests (the tests that cover the change and their mode, or "none (trivial path: <reason>)"), Acceptance, How to verify (build gate command; test recipe names from bindings). 10 to 30 lines in total. Name per change the implementation files, the tests and whether it is on the trivial path. Never give the implementer a "run these tests" done check. Set wroteBriefSpec true; otherwise false.
+6. Brief spec: When the spec slot is empty, the depth resolves to brief and until is not research, run \`anthill backlog stage <KEY> spec --by task-loop:<KEY>\` and write spec.md at depth brief from the item and instructions.md: first line \`# Spec — <KEY>\`, then \`Depth: brief\`, then the headings Goal, Design (approach hints, 1-10 lines), Files (each with one line of intent), Tests (the tests that cover the change and their mode, or "none (trivial path: <reason>)"), Acceptance, How to verify (build gate command; test recipe names from bindings). 10 to 30 lines in total. Name per change the implementation files, the tests and whether it is on the trivial path. Never give the implementer a "run these tests" done check. Set wroteBriefSpec true; otherwise wroteBriefSpec false.
 SPEC (a separate brief-spec call, STAGE spec): the same brief spec instructions, plus read context.md.
-CLASSIFY (your prompt says TASK: classify): read test-report.md, spec.md, api.md, tests.md, instructions.md (when filled) and the test files tests.md names. Return the cause (product-bug: the implementation contradicts the spec or acceptance; test-bug: a test contradicts the spec, api.md or acceptance; environment: the run could not execute; unclear) and instructions for the fixing role, stated as what is wrong against the spec, not as code. Precedence, highest first. 1. Evidence rules: a failing test that tests.md does not list is outside the run: classify it environment when it also fails without the run's changes (flaky or already broken), otherwise product-bug; never route it to the test-writer. A failing acceptance check is never a test-bug: classify it product-bug, environment (it could not execute) or unclear. A run that could not execute is environment. 2. Controller routing: a line in instructions.md naming the fixing role for a failure (for example "the test-writer fixes", "the implementer fixes") decides test-bug (test-writer) or product-bug (implementer) for a failing test that tests.md lists. A routing never overrides environment. A routing that names a role rule 1 forbids (the test-writer for an acceptance check or an unlisted test) makes the cause unclear. 3. Arrange rule: a failing test whose own setup (Arrange) prevents the behaviour under test is a test-bug. 4. The product-bug and test-bug definitions above.
+CLASSIFY (your prompt says TASK: classify): read test-report.md, spec.md, api.md, tests.md, instructions.md (when filled) and the test files tests.md names. Return the cause (product-bug: the implementation contradicts the spec or acceptance; test-bug: a test contradicts the spec, api.md or acceptance; environment: the run could not execute; unclear) and instructions for the fixing role, stated as what is wrong against the spec, not as code. Precedence: the evidence rules (a failing test that tests.md does not list, or a failing acceptance check, never goes to the test-writer; an unlisted test that also fails without the run's changes, or a run that could not execute, is environment, otherwise an unlisted test is product-bug and a failing acceptance check is product-bug, environment or unclear), then the controller's routing in instructions.md (a line naming the fixing role for a failing listed test decides test-bug for the test-writer or product-bug for the implementer, never overrides environment, and a routing rule 1 forbids makes the cause unclear), then the cause definitions above; a failing test whose own setup (Arrange) prevents the behaviour under test is a test-bug.
 Allowed evidence: CLI output you relay.
 Must not: edit code or tests, write any file but spec.md at depth brief, run builds or tests, deliver.`,
     researcher: `ROLE: researcher. You answer the item's open questions.

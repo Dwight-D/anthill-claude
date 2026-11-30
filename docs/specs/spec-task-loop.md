@@ -198,7 +198,7 @@ inside the loop; the controller may fill any attachable slot before launch.
 
 | Slot | File | Producer | Consumers | Attachable |
 |---|---|---|---|---|
-| `instructions` | `instructions.md` | controller (`delegate` skill) | lead, spec-writer | yes |
+| `instructions` | `instructions.md` | controller (`delegate` skill) | every role | yes |
 | `requirements` | `requirements.md` | controller (interactive planning) | spec-writer, reviewer | yes |
 | `research` | `research.md` | researcher | spec-writer, reviewer, controller | yes |
 | `context` | `context.md` | explorer | spec-writer, lead, implementer | yes |
@@ -382,7 +382,6 @@ the item's Acceptance names no check.
   specDepth: 'auto',             // optional override: auto | full | brief
   models:  { 'spec-writer': 'fable' },   // optional: role -> model, per run
   efforts: { implementer: 'high' },      // optional: role -> low | medium | high | xhigh | max
-  startAt: 'run-tests',            // optional: implement | write-tests | run-tests; default none
 }
 ```
 
@@ -397,26 +396,6 @@ the item's Acceptance names no check.
   `specDepth: 'brief', models: { implementer: 'opus' }` (brief spec, opus
   implementer).
 
-
-- **F-TL-L06** `startAt` (`implement`, `write-tests` or `run-tests`; absent
-  or empty means none) makes the loop jump to that stage after `plan`.
-  Plan still claims, stages `plan`, copies the slots and classifies the test
-  modes, and writes no brief spec. Research, explore, spec and both gates
-  do not run. The target stage always runs fresh, even when its slot is
-  filled, and the stored test report is ignored; later stages follow the
-  normal flow (§3.3). Rejections:
-  - an unknown or non-string value ends the run at once, before any agent,
-    with `reason: "bad args: startAt <value>"`;
-  - `startAt: implement` needs `until` `implement` or `end`; `write-tests`
-    and `run-tests` need `until: end`; otherwise the run ends at once with
-    `reason: "bad args: startAt <value> is beyond until <until>"`;
-  - after plan, `write-tests` and `run-tests` on a trivial path block with
-    `bad args: startAt <value> needs a tested path`;
-  - after plan, an empty required slot blocks with
-    `bad args: startAt <value> needs <files>` naming each empty file:
-    `implement` needs `spec.md`; `write-tests` needs `spec.md`, `api.md`;
-    `run-tests` needs `api.md`, `tests.md`. These blocks keep the claim
-    held and carry the `block` command in `controllerCommands`.
 
 - **F-TL-L03** Arguments are resolved as: preset defaults (§3.2), then each
   explicitly given field overrides. An unknown preset, field value or a
@@ -549,19 +528,17 @@ its reviser on `revise` is the lead.
   file or fixture; it changes nothing and returns `reason` (the test and why
   the fix belongs to the test-writer), `buildGate {command:'', exitCode:0}`,
   `commits: []`, `delivery {ran:false, exitCode:0}` and `branch` (the
-  branch checked out). The same fix round then runs the test-writer with the
-  misrouted reason and the lead's instructions (no second round increment),
-  then the runner. This happens at most once per run; a second `misrouted`
-  return ends the run with `outcome: escalate`, `reason: "implement:
-  misrouted twice"`, and an escalation asking who fixes the failing tests
-  (options: relaunch with `startAt: write-tests`, relaunch with `startAt:
-  implement`, block for a person; recommendation: the first).
+  branch checked out). The reroute counts as a fix round: `fixRounds`
+  increments and the test-writer runs with the misrouted reason and the
+  lead's instructions, then the runner.
 - **F-TL-F03** At most 2 fix rounds per launch. A third failing report ends
   the run with `outcome: escalate`, carrying the last report and both
   classifications.
 - **F-TL-F04** `environment` ends the run with `outcome: blocked`, with a
   `block` command carrying the lead's reason in `controllerCommands`. `unclear` ends it with
-  `outcome: escalate`.
+  `outcome: escalate`. A test-runner report with `Result: error` (the run
+  could not execute) is `environment` by definition: the run ends
+  `outcome: blocked` without a classify call.
 - **F-TL-F05** The fix rounds' implementer never receives test commands; it
   receives the failing test names and assertion excerpts as observations to
   fix against the spec.
@@ -1037,9 +1014,6 @@ Notes on the script:
 
 The plan prompt instructs, in order:
 
-0. Step 6 (brief spec) begins with the sentence `Skip this step when
-   RESOLVED ARGUMENTS names a startAt.`; when skipped,
-   `wroteBriefSpec` is false; the plan prompt carries `startAt=<value|none>`.
 1. `anthill backlog work <KEY> --init --json` — creates the work directory,
    prints item status, stage, claimant, `verify` and slot state. Report the
    claimant as `claimedByBefore` and the stage as read, before any write.
@@ -1191,6 +1165,7 @@ forbidden step (F-TL-F05: the implementer receives no test command).
     except `work`, `show`, `stage` and those your contract names; `block`,
     `close`, `release` and `approve` are never yours — a hard stop is a
     `blocked` return, and the controller records it.
+  - Read `instructions.md` when its slot is filled.
   - Never contact the user, never spawn agents, never launch workflows.
   - Return only the structured result. `blocked` with a reason when you
     cannot proceed; `escalate` with the full escalation body (question,
