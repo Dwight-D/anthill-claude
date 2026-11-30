@@ -183,6 +183,9 @@ anthill backlog plan <id> [--research none|needed] [--spec brief|full]
   `context` use pointer files in the work directory
   (`spec-task-loop.md` §2.3).
 - **F-IP-C24** The loop never writes to an attached document.
+- **F-IP-C25** `anthill backlog work <id> --clear spec|research` also empties
+  a path held in the field, so the slot is empty afterwards and the question
+  is undecided again.
 
 ### 3.3 `anthill backlog work`
 
@@ -255,7 +258,8 @@ anthill backlog work <id> --start [--placement current|branch|worktree]
   `path-bound` lists every line that starts (after an optional list marker)
   with `Path-bound:`, with `section` = `build-gate` (under `## Build gate`),
   `test-compile-gate` (under `## Test compile gate`) or `recipe:<mode>`, and
-  `value` = the rest of the line.
+  `value` = the rest of the line. A line whose value is `none` (any case) or
+  an unfilled template placeholder (`<…>`) is not an entry.
 
 ### 3.4 Display, validation, schema
 
