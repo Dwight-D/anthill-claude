@@ -1697,9 +1697,9 @@ test('15.3 the companion spec holds no launch-argument route decision: specDepth
   assert.doesNotMatch(DOC, /specDepth\s*[:=]\s*['"`]?(auto|brief|full)/)
 })
 
-test('15.4 the changelog Unreleased section names the item-plan flow and the CLI requirement', () => {
-  const m = CHANGELOG.match(/## Unreleased([\s\S]*?)(\n## |$)/)
-  assert.ok(m, 'Unreleased section')
+test('15.4 the changelog section holding the item-plan entry names the flow and the CLI requirement', () => {
+  const m = CHANGELOG.split(/\n(?=## )/).map(s => [s, s]).find(([s]) => s.includes('(ANT-44)'))
+  assert.ok(m, 'changelog section with the ANT-44 entry')
   assert.match(m[1], /preflight/i)
   assert.match(m[1], /state/i)
   assert.match(m[1], /plan/i)
