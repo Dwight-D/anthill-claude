@@ -414,8 +414,8 @@ the item's Acceptance names no check.
 
   `{ key }` alone is a complete launch (F-IP-L03). The arguments say how far
   the run goes, how it is supervised and where it commits; they carry no route
-  decision (F-IP-I01): `specDepth` and `research` are not arguments and end
-  the run as `bad args`.
+  decision (F-IP-I01): research and spec depth are plan fields of the item;
+  a launch that names either as an argument ends as `bad args`.
 - **F-TL-L06** `placement` says where the run commits. The controller
   prepares it before launch; roles verify it and never create, remove or
   switch a branch or a worktree. Shapes:
@@ -521,7 +521,7 @@ the item's Acceptance names no check.
 
 - **F-TL-L03** Arguments are resolved as: preset defaults (§3.2), then each
   explicitly given field overrides. An unknown preset, field value, a
-  `specDepth` or `research` key, a non-object `state` or a missing key ends
+  route-decision key (research or spec depth), a non-object `state` or a missing key ends
   the run at once with `outcome: blocked`, `reason: "bad args: …"`, without
   touching the item.
 - **F-TL-L04** Any item can enter the loop, in any status, including an
@@ -1013,7 +1013,7 @@ try {
     const undecided = ['research', 'spec', 'test'].filter(k => !resolved[k])
     const researchRuns = P.research === 'needed' && !slots.research
     const wantBrief = !slots.spec && a.until !== 'research' && (P.spec === '' || P.spec === 'brief') && !researchRuns
-    const pr = await run('plan', 'lead', planPrompt(undecided, !acceptance, wantBrief, !resolved.research), PLAN, 'Plan')
+    const pr = await run('plan', 'lead', leadStagePrompt(undecided, !acceptance, wantBrief, !resolved.research), PLAN, 'Plan')
     if (undecided.includes('research') && typeof pr.research === 'string') P.research = pr.research
     if (undecided.includes('spec') && typeof pr.spec === 'string') P.spec = pr.spec
     if (undecided.includes('test') && Array.isArray(pr.test)) P.test = [...pr.test]
@@ -1151,7 +1151,7 @@ try {
 
 Notes on the script:
 
-- `preflightPrompt`, `planPrompt(undecided, needAcceptance, wantBrief,
+- `preflightPrompt`, `leadStagePrompt(undecided, needAcceptance, wantBrief,
   researchUndecided)`, `researchPrompt`, `explorePrompt`, `specPrompt`,
   `implementPrompt(classification, evidence)`, `writeTestsPrompt`,
   `runTestsPrompt(mode)` (`on-pass` | `from-report`), `classifyPrompt`,
@@ -1162,7 +1162,7 @@ Notes on the script:
   implementer, the `MODE` line for the runner, and for fix rounds the lead's
   `instructions`. The preflight prompt is the exact command line. No prompt
   restates a role contract.
-- `planPrompt` carries `UNDECIDED` (the unresolved fields), `ACCEPTANCE`
+- `leadStagePrompt` carries `UNDECIDED` (the unresolved fields), `ACCEPTANCE`
   (`missing` or `present`), `UNTIL` and the `BRIEF SPEC` line. When research
   is itself undecided the brief-spec line is conditional: write it if the
   lead decides spec `brief` and research `none`.

@@ -382,7 +382,7 @@ try {
     const undecided = ['research', 'spec', 'test'].filter(k => !resolved[k])
     const researchRuns = P.research === 'needed' && !slots.research
     const wantBrief = !slots.spec && a.until !== 'research' && (P.spec === '' || P.spec === 'brief') && !researchRuns
-    const pr = await run('plan', 'lead', planPrompt(undecided, !acceptance, wantBrief, !resolved.research), PLAN, 'Plan')
+    const pr = await run('plan', 'lead', leadStagePrompt(undecided, !acceptance, wantBrief, !resolved.research), PLAN, 'Plan')
     if (undecided.includes('research') && typeof pr.research === 'string') P.research = pr.research
     if (undecided.includes('spec') && typeof pr.spec === 'string') P.spec = pr.spec
     if (undecided.includes('test') && Array.isArray(pr.test)) P.test = [...pr.test]
@@ -538,22 +538,22 @@ function preflightPrompt() {
   const p = a.placement
   const q = v => `'${v}'`
   const co = p.checkout ? ` --checkout ${q(p.checkout)}` : ''
-  const flags = ignored ? ''                                 // F-IP-P03: research and spec runs pass no placement flag
+  const flags = (ignored || !a.placementGiven) ? ''                                 // F-IP-P03: research and spec runs pass no placement flag
     : p.mode === 'current' ? ` --placement current${co}`
     : p.mode === 'branch' ? ` --placement branch --branch ${p.name}${co}`
     : ` --placement worktree --branch ${p.name} --worktree ${q(p.path)}`
   return `anthill backlog work ${KEY} --start${flags} --json`
 }
 
-function planPrompt(undecided, needAcceptance, wantBrief, researchUndecided) {
+function leadStagePrompt(undecided, needAcceptance, wantBrief, researchUndecided) {
   return facts('plan', [
     `UNDECIDED: ${undecided.length ? undecided.join(', ') : 'none'}`,
     `ACCEPTANCE: ${needAcceptance ? 'missing, draft it' : 'present'}`,
     `UNTIL: ${a.until}`,
     wantBrief
       ? (researchUndecided
-        ? `BRIEF SPEC: part of this call; write it if you decide spec brief and research none`
-        : `BRIEF SPEC: part of this call; write it if the item's spec is brief or you decide brief`)
+        ? `BRIEF SPEC: part of this call; write the brief spec if you decide \`brief\` and \`none\``
+        : `BRIEF SPEC: part of this call; write the brief spec if you decide \`brief\`, or the item's spec is brief`)
       : `BRIEF SPEC: not part of this call`,
   ])
 }
@@ -722,8 +722,8 @@ Allowed evidence: the tests compile.
 Must not: read implementation files beyond the signatures api.md lists (you may open a file api.md names to confirm a signature, never to derive expected behaviour); run the tests; edit implementation files; weaken or delete a test this run did not write; deliver.`,
     'test-runner': `ROLE: test-runner. You run the tests and, on a pass, supply the evidence the controller delivers.
 Read tests.md's Recipe section, the recipes in .anthill/task-loop/bindings.md and the item's ## Acceptance (\`anthill backlog show <KEY>\`). Before running anything run \`git -C '<CHECKOUT>' branch --show-current\` (CHECKOUT is the prompt's CHECKOUT line, the item's repo checkout; without one, \`git branch --show-current\`): it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Take any lease a recipe names, per .anthill/resources.md; run each recipe; release the lease. Then run the acceptance checks: identify every evidence command or check the item's ## Acceptance names (a named check without a literal command becomes the command that performs it), run each, and report each in acceptanceChecks (check = the acceptance wording, command, exitCode, passed, tail = last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). A check whose command is a recipe run already recorded in this report is recorded from that run, not run again. A check that is a test is yours to run. Write test-report.md: \`# Test report — <KEY>\`, a blank line, then line 3 exactly \`Result: pass\` or \`Result: fail\` or \`Result: error\` (error = the run could not execute, as distinct from tests that ran and failed). Result is pass only when every run and every acceptance check passed. A failing acceptance check makes the Result fail.; an acceptance check that could not execute makes it error, ## Runs (per recipe: command, exit code, passed / failed / skipped counts), ## Acceptance checks (per check: check, command, exit code, last lines; or "none named"), ## Failures (per failure: test name, assertion, relevant output excerpt; each failing acceptance check too: check wording, expected outcome vs exit code, output excerpt), ## Output (last 80 lines of raw output per run).
-When your own Result is pass, write evidence.md with \`# Evidence — <KEY>\`, \`Path: tested\`, ## Build gate (implementer, api.md), ## Compile gate (test-writer, tests.md), ## Tests (test-writer, tests.md: the Cases, Files and Recipe sections of tests.md), ## Test results (test-runner: your own Result line and Runs section), ## Acceptance checks (test-runner, test-report.md), ## Commits (from api.md and tests.md); each copied verbatim from its source; add no claim beyond those copies. Run no deliver or stage-deliver command: the controller delivers from your return.
-MODE from-report: read the passing test-report.md, copy its ## Acceptance checks section into evidence.md and its entries into acceptanceChecks, write evidence.md with the same ## Tests section; run nothing. A report without an ## Acceptance checks section: write no evidence.md and return Result error.
+When your own Result is pass, write evidence.md with \`# Evidence — <KEY>\`, \`Path: tested\`, ## Build gate (implementer, api.md), ## Compile gate (test-writer, tests.md), ## Tests (test-writer, tests.md) followed by the Cases, Files and Recipe sections of tests.md copied verbatim, ## Test results (test-runner: your own Result line and Runs section), ## Acceptance checks (test-runner, test-report.md), ## Commits (from api.md and tests.md); each copied verbatim from its source; add no claim beyond those copies. Run no deliver or stage-deliver command: the controller delivers from your return.
+MODE from-report: read the passing test-report.md, copy its ## Acceptance checks section into evidence.md and its entries into acceptanceChecks, write evidence.md with the same \`## Tests (test-writer, tests.md)\` section; run nothing. A report without an ## Acceptance checks section: write no evidence.md and return Result error.
 Allowed evidence: the runs' and acceptance checks' commands, exit codes, counts, output.
 Must not: edit, create or delete any tracked file (your type's Edit tool is not for this role); retry a failing test or acceptance check to get a pass; diagnose or fix; write evidence.md on fail or error; deliver.`,
   }
