@@ -1,14 +1,14 @@
 export const meta = {
   name: 'task-loop',
-  description: 'Carry one backlog item through plan, research, explore, spec, implement, write-tests and run-tests to delivery, one role agent per stage',
-  whenToUse: 'Launched by the delegate skill with {key, preset, ...}; never by hand-written briefs',
+  description: 'Carry one backlog item through preflight, explore, plan, research, spec, implement, write-tests and run-tests to delivery, one role agent per stage',
+  whenToUse: 'Launched by the delegate skill with {key, state, preset, ...}; never by hand-written briefs',
   phases: [
-    { title: 'Plan' }, { title: 'Research' }, { title: 'Explore' }, { title: 'Spec' },
+    { title: 'Preflight' }, { title: 'Explore' }, { title: 'Plan' }, { title: 'Research' }, { title: 'Spec' },
     { title: 'Implement' }, { title: 'Test' }, { title: 'Deliver' },
   ],
 }
 
-// Spec: anthill-claude/docs/specs/spec-task-loop.md (section 3.12 is the control flow, section 4.3 the role contracts).
+// Spec: anthill-claude/docs/specs/spec-item-plan.md (route, preflight, plan stage) and spec-task-loop.md (section 3.12 is the control flow, section 4.3 the role contracts).
 
 // ---- schemas (spec 3.10) ----
 const STR = { type: 'string' }
@@ -26,27 +26,23 @@ const TEST_MODES = ['none', 'build', 'manual', 'unit', 'http', 'unity-play', 'ui
 const STAGES = ['plan', 'research', 'research-review', 'explore', 'spec', 'spec-review',
   'implement', 'write-tests', 'run-tests', 'deliver', 'escalated']
 
-const PLAN = { type: 'object',
-  required: ['status', 'reason', 'claimed', 'item', 'slots', 'testReportResult', 'testModes',
-             'needsResearch', 'missingRecipes', 'wroteBriefSpec', 'branch', 'root', 'repo'],
+// F-IP-P02: the preflight agent relays the CLI's exit code and standard output
+const PREFLIGHT = { type: 'object', required: ['exitCode', 'stdout'],
+  properties: { exitCode: { type: 'integer' }, stdout: STR } }
+const SLOT_NAMES = ['instructions', 'requirements', 'research', 'context', 'spec', 'api', 'tests', 'test-report']
+
+// F-IP-S02: the lead's plan-stage return (spec-item-plan.md 4.4)
+const PLAN = { type: 'object', required: ['status', 'reason'],
   properties: {
-    status: { enum: ['ok', 'blocked'] },
+    status: { enum: ['ok', 'blocked', 'escalate'] },
     reason: STR,
-    claimed: BOOL,
-    item: { type: 'object', required: ['id', 'status', 'stage', 'claimedByBefore'],
-      properties: { id: STR, status: STR, stage: { enum: [...STAGES, ''] }, claimedByBefore: STR } },
-    slots: { type: 'object',
-      required: ['research', 'requirements', 'instructions', 'context', 'spec', 'api', 'tests', 'testReport'],
-      properties: { research: BOOL, requirements: BOOL, instructions: BOOL, context: BOOL,
-                    spec: BOOL, api: BOOL, tests: BOOL, testReport: BOOL } },
-    testReportResult: { enum: ['pass', 'fail', 'error', 'none'] },
-    testModes: { type: 'array', minItems: 1, items: { enum: TEST_MODES } },
-    needsResearch: BOOL,
-    missingRecipes: { type: 'array', items: { enum: TEST_MODES } },
+    escalation: ESCALATION,
+    research: STR,                                              // the item's values after the plan command
+    spec: STR,
+    test: { type: 'array', items: { enum: TEST_MODES } },
+    decided: { type: 'array', items: { enum: ['research', 'spec', 'test'] } },   // the fields this call wrote
+    wroteAcceptance: BOOL,
     wroteBriefSpec: BOOL,
-    branch: STR,
-    root: STR,    // worktree placement: the installation root; '' otherwise
-    repo: STR,    // worktree placement: the main checkout; '' otherwise
   } }
 
 const STAGE = { type: 'object', required: ['status', 'reason', 'summary'],
@@ -84,17 +80,18 @@ const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instruction
                 rationale: STR, instructions: STR } }
 
 // ---- presets, roles, args ----
-const PRESETS = {
-  build:    { until: 'end',      research: 'never',  specDepth: 'auto', gates: { research: 'none',     spec: 'none' } },
-  spec:     { until: 'spec',     research: 'never',  specDepth: 'full', gates: { research: 'escalate', spec: 'escalate' } },
-  research: { until: 'research', research: 'always', specDepth: 'auto', gates: { research: 'escalate', spec: 'escalate' } },
-  full:     { until: 'end',      research: 'lead',   specDepth: 'full', gates: { research: 'agent',    spec: 'agent' } },
+const PRESETS = {                                  // F-IP-L01: shorthand for until and gates
+  build:    { until: 'end',      gates: { research: 'none',     spec: 'none' } },
+  spec:     { until: 'spec',     gates: { research: 'escalate', spec: 'escalate' } },
+  research: { until: 'research', gates: { research: 'escalate', spec: 'escalate' } },
+  full:     { until: 'end',      gates: { research: 'agent',    spec: 'agent' } },
 }
 const TESTED = ['unit', 'http', 'unity-play', 'ui-flow']
 const MAX_FIX_ROUNDS = 2
 const MAX_CONTINUATIONS = 2
 const COMMITTING = ['implement', 'write-tests', 'run-tests', 'deliver']
 const ROLES = {
+  preflight:     { type: 'loop-thinker',    model: 'haiku',  effort: 'low' },
   lead:          { type: 'loop-thinker',    model: 'sonnet', effort: 'medium' },
   researcher:    { type: 'loop-researcher', model: 'opus',   effort: 'high' },
   explorer:      { type: 'explorer',        model: 'haiku',  effort: 'low' },
@@ -110,14 +107,14 @@ function resolveArgs(raw) {
   const preset = r.preset || 'build'
   const p = PRESETS[preset]
   if (!p) return { error: `unknown preset ${preset}` }
+  for (const k of ['specDepth', 'research'])             // F-IP-L02: route decisions live on the item
+    if (r[k] !== undefined) return { error: `${k} is a plan field of the item, not a launch argument` }
   if (typeof r.key !== 'string' || !r.key) return { error: 'missing key' }
   const until = r.until || p.until
   if (!['research', 'spec', 'implement', 'end'].includes(until)) return { error: `bad until ${until}` }
   const gates = { ...p.gates, ...(r.gates || {}) }
   for (const g of ['research', 'spec'])
     if (!['none', 'agent', 'escalate'].includes(gates[g])) return { error: `bad gate ${g}=${gates[g]}` }
-  const specDepth = r.specDepth || p.specDepth
-  if (!['auto', 'full', 'brief'].includes(specDepth)) return { error: `bad specDepth ${specDepth}` }
   const roles = {}
   for (const k of Object.keys(ROLES)) roles[k] = { ...ROLES[k] }
   for (const [field, arg, allowed] of [['model', 'models', null], ['effort', 'efforts', ['low', 'medium', 'high', 'xhigh', 'max']]]) {
@@ -133,7 +130,14 @@ function resolveArgs(raw) {
   }
   const placement = resolvePlacement(r.placement)
   if (placement.error) return { error: placement.error }
-  return { key: r.key, preset, until, gates, specDepth, research: p.research, roles, placement: placement.value }
+  let state = null
+  if (r.state !== undefined && r.state !== null) {
+    if (typeof r.state !== 'object' || Array.isArray(r.state)) return { error: 'state must be an object' }
+    state = r.state
+  }
+  return { key: r.key, preset, until, gates, roles, placement: placement.value, state,
+           gatesResearchGiven: !!(r.gates && r.gates.research !== undefined),
+           placementGiven: r.placement !== undefined && r.placement !== null }
 }
 
 // Placement: where the run commits. Prepared by the controller; roles only verify it.
@@ -173,8 +177,23 @@ function resolvePlacement(raw) {
   return v.error ? { error: v.error } : { value: v }
 }
 
-// Spec depth for an empty spec slot (F-TL-P02).
-const depthFor = (a, s) => a.specDepth !== 'auto' ? a.specDepth : ((s.requirements || s.research) ? 'full' : 'brief')
+// F-IP-P04: the start state's shape; returns what is wrong, or ''
+function stateProblem(st) {
+  const obj = v => v && typeof v === 'object' && !Array.isArray(v)
+  if (!obj(st)) return 'start state is not an object'
+  if (typeof st.id !== 'string' || !st.id) return 'start state has no id'
+  if (!obj(st.slots)) return 'start state has no slots'
+  for (const n of SLOT_NAMES)
+    if (!obj(st.slots[n]) || typeof st.slots[n].filled !== 'boolean') return `start state has no slot ${n}`
+  const p = st.plan
+  if (!obj(p) || typeof p.research !== 'string' || typeof p.spec !== 'string' || !Array.isArray(p.test)) return 'start state has no plan'
+  if (typeof st.acceptance !== 'boolean') return 'start state has no acceptance'
+  const s = st.start
+  if (!obj(s) || typeof s.claimed !== 'boolean') return 'start state has no start.claimed'
+  if (!obj(s.placement) || typeof s.placement.ok !== 'boolean') return 'start state has no start.placement'
+  if (!obj(s.bindings) || typeof s.bindings.exists !== 'boolean') return 'start state has no start.bindings'
+  return ''
+}
 
 const a = resolveArgs(args)
 if (a.error) return { outcome: 'blocked', key: args && args.key, reason: `bad args: ${a.error}`,
@@ -182,7 +201,7 @@ if (a.error) return { outcome: 'blocked', key: args && args.key, reason: `bad ar
 
 const ignored = a.until === 'research' || a.until === 'spec'   // runs that stop before implement ignore placement
 let KEY = a.key
-const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, testModes: [],
+const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, testModes: [], plan: { research: '', spec: '', test: [], decidedByRun: [] },
               stagesRun: [], agents: 0, fixRounds: 0, continuations: 0, brokenTests: [], deliveredBy: null, evidence: {}, commits: [], branch: '', placement: { mode: a.placement.mode, branch: '', path: a.placement.path || '' },
               followups: [], controllerCommands: [], heldClaim: false, takenOverFrom: '',
               workDir: `.anthill/backlog/work/${KEY}`,
@@ -190,7 +209,7 @@ const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, 
 const classifications = []
 let lastReport = null
 let expectedBranch = ''
-let place = null                     // worktree mode, after plan: { root, repo, checkout, branch }
+let place = null                     // worktree mode, after preflight: { root, repo, checkout, branch }
 const handle = () => `task-loop:${KEY}`
 const dir = () => `.anthill/backlog/work/${KEY}`
 const wdir = () => place ? `${place.root}/.anthill/backlog/work/${KEY}` : dir()
@@ -199,6 +218,8 @@ const checkoutDir = () => place ? place.checkout : (a.placement.checkout || '')
 const checkoutLine = () => checkoutDir() ? [`CHECKOUT: ${checkoutDir()}`] : []
 const placementLine = p => p.mode === 'branch' ? `mode=branch name=${p.name}`
   : p.mode === 'worktree' ? `mode=worktree name=${p.name} path=${p.path}` : 'mode=current'
+// F-IP-P04: a run that never held the claim ends blocked with no controller command
+const early = reason => ({ ...out, outcome: 'blocked', reason: `preflight: ${reason}`, heldClaim: false, stage: '', controllerCommands: [] })
 const STOP = Symbol('stop')
 const stop = (outcome, fields) => ({ [STOP]: true, outcome, ...fields })
 
@@ -280,8 +301,8 @@ function delivered(r, by) {
   return { ...out, outcome: 'delivered', stage: 'deliver' }
 }
 
-async function gate(which, producerRole, ranNow, recordedStage) {
-  const mode = a.gates[which]
+async function gate(which, producerRole, ranNow, recordedStage, gates) {
+  const mode = gates[which]
   const applies = ranNow || recordedStage === which                  // F-TL-G01
   if (!applies || recordedStage === `${which}-review` || mode === 'none') return   // F-TL-G02, G03
   if (mode === 'escalate')
@@ -304,72 +325,127 @@ async function runTests(mode) {
 }
 
 try {
-  // ---- plan (+ brief spec in the same call) ----
-  phase('Plan')
-  const plan = await call('plan', 'lead', planPrompt(a), PLAN, 'Plan')
-  if (!plan) return { ...out, outcome: 'blocked', reason: 'plan: agent died' }
-  KEY = plan.item.id || KEY
+  // ---- preflight (F-IP-P01..P05): the start state is the script's only source of item state ----
+  phase('Preflight')
+  let st = a.state
+  if (!st) {
+    const pre = await call('preflight', 'preflight', preflightPrompt(), PREFLIGHT, 'Preflight')
+    if (!pre) return early('agent died')
+    if (pre.exitCode !== 0) return early(`command exited ${pre.exitCode}`)
+    try { st = JSON.parse(pre.stdout) } catch (e) { return early('stdout is not JSON') }
+  }
+  const bad = stateProblem(st)
+  if (bad) return early(bad)
+  if (!st.start.claimed) return early('not claimed')
+
+  KEY = st.id
   out.key = KEY
   out.workDir = dir()
-  out.heldClaim = plan.claimed
-  if (plan.item.claimedByBefore && plan.item.claimedByBefore !== handle()) out.takenOverFrom = plan.item.claimedByBefore
-  if (!plan.claimed) return { ...out, outcome: 'blocked', reason: `plan: ${plan.reason}`, stage: plan.item.stage }
-  if (plan.status === 'blocked') throw stop('blocked', { reason: `plan: ${plan.reason}` })
-  if (plan.missingRecipes.length) throw stop('blocked', { reason: `no test recipe for mode ${plan.missingRecipes.join(', ')}` })
-  const s = plan.slots
-  const recorded = plan.item.stage
-  out.testModes = plan.testModes
-  expectedBranch = plan.branch || ''
-  out.branch = plan.branch || ''
-  out.placement = { mode: a.placement.mode, branch: plan.branch || '', path: a.placement.path || '' }
+  out.heldClaim = true
+  const before = st.start['claimed-by-before']
+  if (typeof before === 'string' && before && before !== handle()) out.takenOverFrom = before
+  if (Array.isArray(st.problems) && st.problems.length) throw stop('blocked', { reason: `work directory: ${st.problems[0]}` })
+  if (!st.start.bindings.exists) throw stop('blocked', { reason: 'no .anthill/task-loop/bindings.md' })
+
+  const sp = st.start.placement
+  const recorded = st.stage || ''
+  const slots = {}
+  for (const n of SLOT_NAMES) slots[n] = st.slots[n].filled
+  slots.testReport = slots['test-report']
+  const tr = st.slots['test-report']
+  const storedResult = !tr.filled ? 'none' : (tr.result === 'pass' || tr.result === 'fail') ? tr.result : 'error'   // unknown reads as error (F-IP-P05)
+  const P = { research: st.plan.research, spec: st.plan.spec, test: [...st.plan.test] }
+  let acceptance = st.acceptance
+  const G = { ...a.gates }
+  expectedBranch = sp.branch || ''
+  out.branch = expectedBranch
+  out.placement = { mode: a.placement.mode, branch: expectedBranch, path: a.placement.path || '' }
   if (a.placement.mode === 'worktree' && !ignored) {
-    if (plan.branch !== a.placement.name)
-      throw stop('blocked', { reason: `placement mismatch: expected ${a.placement.name}, found ${plan.branch || '(none)'}` })
-    const root = trimSep(plan.root), repo = trimSep(plan.repo)
-    if (!root || !repo) throw stop('blocked', { reason: 'plan: worktree placement: root or repo not reported' })
-    place = { root, repo, checkout: a.placement.path, branch: a.placement.name }
+    const root = trimSep(st.root)
+    if (!root) throw stop('blocked', { reason: 'preflight: worktree placement: root not reported' })
+    place = { root, repo: trimSep(sp.repo), checkout: a.placement.path, branch: a.placement.name }
   }
-  const tested = plan.testModes.some(m => TESTED.includes(m))
-  out.path = tested ? 'tested' : 'trivial'
-  let ranSpec = false, specRole = 'spec-writer'
-  if (!s.spec && plan.wroteBriefSpec) { s.spec = true; ranSpec = true; specRole = 'lead' }
+  out.plan = { ...P, decidedByRun: [] }
 
-  // ---- research ----
-  const wantResearch = a.research === 'always' || (a.research === 'lead' && plan.needsResearch)
-  let ranResearch = false
-  if (wantResearch && !s.research) {
-    phase('Research')
-    await run('research', 'researcher', researchPrompt(), STAGE, 'Research')
-    s.research = true; ranResearch = true
-  }
-  await gate('research', 'researcher', ranResearch, recorded)
-  if (a.until === 'research') throw stop('review', { stage: 'research-review', reviewFile: `${dir()}/research.md` })
-
-  // ---- explore ----
-  if (!s.context) {
+  // ---- explore (F-IP-S01) ----
+  if (!slots.context) {
     phase('Explore')
     await run('explore', 'explorer', explorePrompt(), STAGE, 'Explore')
-    s.context = true
+    slots.context = true
   }
 
-  // ---- spec (full depth; brief was written at plan) ----
-  if (!s.spec) {
-    phase('Spec')
-    const depth = depthFor(a, s)
-    specRole = depth === 'full' ? 'spec-writer' : 'lead'   // 'lead' only when the plan call failed to write it
-    await run('spec', specRole, specPrompt(depth), STAGE, 'Spec')
-    s.spec = true; ranSpec = true
+  // ---- plan (F-IP-S02) ----
+  const resolved = { research: P.research !== '' || slots.research, spec: P.spec !== '' || slots.spec, test: P.test.length > 0 }
+  let ranSpec = false, specRole = 'spec-writer'
+  if (!resolved.research || !resolved.spec || !resolved.test || !acceptance) {
+    phase('Plan')
+    const undecided = ['research', 'spec', 'test'].filter(k => !resolved[k])
+    const researchRuns = P.research === 'needed' && !slots.research
+    const wantBrief = !slots.spec && a.until !== 'research' && (P.spec === '' || P.spec === 'brief') && !researchRuns
+    const pr = await run('plan', 'lead', planPrompt(undecided, !acceptance, wantBrief, !resolved.research), PLAN, 'Plan')
+    if (undecided.includes('research') && typeof pr.research === 'string') P.research = pr.research
+    if (undecided.includes('spec') && typeof pr.spec === 'string') P.spec = pr.spec
+    if (undecided.includes('test') && Array.isArray(pr.test)) P.test = [...pr.test]
+    const decided = (Array.isArray(pr.decided) ? pr.decided : []).filter(k => undecided.includes(k))
+    for (const k of undecided)
+      if (k === 'test' ? P.test.length === 0 : (P[k] === '' && !slots[k]))
+        throw stop('blocked', { reason: `plan: ${k} still undecided` })
+    if (pr.wroteAcceptance) acceptance = true
+    if (pr.wroteBriefSpec && wantBrief) { slots.spec = true; ranSpec = true; specRole = 'lead' }
+    out.plan = { ...P, decidedByRun: decided }
+    // F-IP-L04: research the lead discovered is reviewed unless the launch named its own research gate
+    if (decided.includes('research') && P.research === 'needed' && !a.gatesResearchGiven) G.research = 'escalate'
   }
-  await gate('spec', specRole, ranSpec, recorded)
+  out.testModes = P.test
+  const tested = P.test.some(m => TESTED.includes(m))
+  out.path = tested ? 'tested' : 'trivial'
+
+  // ---- recipes and path-bound entries (F-IP-S03) ----
+  const recipes = Array.isArray(st.start.bindings.recipes) ? st.start.bindings.recipes : []
+  const missing = P.test.filter(m => TESTED.includes(m) && !recipes.includes(m))
+  if (missing.length) throw stop('blocked', { reason: `no test recipe for mode ${missing.join(', ')}` })
+  if (a.placement.mode === 'worktree' && !ignored) {
+    const bound = Array.isArray(st.start.bindings['path-bound']) ? st.start.bindings['path-bound'] : []
+    const hit = bound.find(b => b.section === 'build-gate' ||
+      (tested && (b.section === 'test-compile-gate' || P.test.some(m => TESTED.includes(m) && b.section === `recipe:${m}`))))
+    if (hit) throw stop('blocked', { reason: `worktree placement: ${hit.section} is path-bound: ${hit.value}` })
+  }
+
+  // ---- research (F-IP-S04) ----
+  if (a.until === 'research' && P.research === 'none' && !slots.research)
+    throw stop('blocked', { reason: `until research: the item's plan says research none` })
+  let ranResearch = false
+  if (P.research === 'needed' && !slots.research) {
+    phase('Research')
+    await run('research', 'researcher', researchPrompt(), STAGE, 'Research')
+    slots.research = true; ranResearch = true
+  }
+  await gate('research', 'researcher', ranResearch, recorded, G)
+  if (a.until === 'research') throw stop('review', { stage: 'research-review', reviewFile: `${dir()}/research.md` })
+
+  // ---- spec (F-IP-S05): brief written in the plan call is already filled ----
+  if (!slots.spec) {
+    phase('Spec')
+    const depth = P.spec === 'full' ? 'full' : 'brief'
+    specRole = depth === 'full' ? 'spec-writer' : 'lead'
+    await run('spec', specRole, specPrompt(depth), STAGE, 'Spec')
+    slots.spec = true; ranSpec = true
+  }
+  await gate('spec', specRole, ranSpec, recorded, G)
   if (a.until === 'spec') throw stop('review', { stage: 'spec-review', reviewFile: `${dir()}/spec.md` })
+
+  // ---- placement (F-IP-P04, rows reached at implement) ----
+  if (!sp.ok) throw stop('blocked', { reason: sp.reason })
+  if (a.placementGiven && sp.mode !== a.placement.mode)
+    throw stop('blocked', { reason: `placement mismatch: start state has mode ${sp.mode}, launch has ${a.placement.mode}` })
 
   // ---- implement (supplies evidence.md on the trivial path; the controller delivers) ----
   const implEvidence = !tested && a.until === 'end'
-  if (!s.api) {
+  if (!slots.api) {
     phase('Implement')
     const impl = await implementStage(null, implEvidence ? 'new' : null, 'Implement')
     out.evidence.build = { by: 'implementer', ...impl.buildGate }
-    s.api = true
+    slots.api = true
     if (implEvidence) return delivered(impl, 'implementer')
   }
   if (a.until === 'implement') throw stop('review', { stage: 'implement', reviewFile: `${dir()}/api.md` })
@@ -382,17 +458,17 @@ try {
 
   // ---- tests (the runner supplies evidence.md on pass; the controller delivers) ----
   phase('Test')
-  if (!s.tests) {
+  if (!slots.tests) {
     const wt = await run('write-tests', 'test-writer', writeTestsPrompt(null, null, out.brokenTests), WRITE_TESTS, 'Test')
     out.evidence.compile = { by: 'test-writer', ...wt.compileGate }
-    s.tests = true
+    slots.tests = true
   }
-  if (s.testReport && plan.testReportResult === 'pass') {    // passed in an earlier launch (F-TL-D05)
+  // F-IP-R02: a stored report is read by its result; error or unparseable reruns the tests
+  if (storedResult === 'pass') {
     phase('Deliver')
     return delivered(await runTests('from-report'), 'test-runner')
   }
-  const fromDisk = s.testReport && (plan.testReportResult === 'fail' || plan.testReportResult === 'error')
-  let report = fromDisk ? { result: plan.testReportResult, fromDisk: true } : await runTests('on-pass')
+  let report = storedResult === 'fail' ? { result: 'fail', fromDisk: true } : await runTests('on-pass')
   while (report.result !== 'pass') {
     if (out.fixRounds >= MAX_FIX_ROUNDS)
       throw stop('escalate', { reason: `tests still failing after ${MAX_FIX_ROUNDS} fix rounds`,
@@ -458,18 +534,28 @@ function facts(stage, extra, noStageCommand) {
   ].join('\n')
 }
 
-function planPrompt(args) {
-  return [
-    `KEY: ${KEY}`,
-    `HANDLE: ${handle()}`,
-    `WORK DIRECTORY: ${dir()}`,
-    `STAGE: plan`,
-    `PLACEMENT: ${placementLine(args.placement)}`,
-    ...(args.placement.mode === 'worktree' ? [] : checkoutLine()),
-    `RESOLVED ARGUMENTS: preset=${args.preset} until=${args.until} specDepth=${args.specDepth} research=${args.research} gates.research=${args.gates.research} gates.spec=${args.gates.spec}`,
-    `Spec depth rule for an empty spec slot: specDepth auto -> full when the requirements or research slot is filled, else brief; specDepth full or brief forces that depth. Write the brief spec only when the spec slot is empty, the depth resolves to brief and until is not research.`,
-    `Follow your plan contract in order: work --init --json, claim, stage plan, copy the slot state, read the item and instructions and bindings, classify the test modes, then the brief spec.`,
-  ].join('\n')
+function preflightPrompt() {
+  const p = a.placement
+  const q = v => `'${v}'`
+  const co = p.checkout ? ` --checkout ${q(p.checkout)}` : ''
+  const flags = ignored ? ''                                 // F-IP-P03: research and spec runs pass no placement flag
+    : p.mode === 'current' ? ` --placement current${co}`
+    : p.mode === 'branch' ? ` --placement branch --branch ${p.name}${co}`
+    : ` --placement worktree --branch ${p.name} --worktree ${q(p.path)}`
+  return `anthill backlog work ${KEY} --start${flags} --json`
+}
+
+function planPrompt(undecided, needAcceptance, wantBrief, researchUndecided) {
+  return facts('plan', [
+    `UNDECIDED: ${undecided.length ? undecided.join(', ') : 'none'}`,
+    `ACCEPTANCE: ${needAcceptance ? 'missing, draft it' : 'present'}`,
+    `UNTIL: ${a.until}`,
+    wantBrief
+      ? (researchUndecided
+        ? `BRIEF SPEC: part of this call; write it if you decide spec brief and research none`
+        : `BRIEF SPEC: part of this call; write it if the item's spec is brief or you decide brief`)
+      : `BRIEF SPEC: not part of this call`,
+  ])
 }
 
 function researchPrompt() {
