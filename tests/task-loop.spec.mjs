@@ -845,20 +845,24 @@ test('ANT-19: the return value reports models for all roles, overrides applied',
 test('ANT-22: implementer contract: create and check out task-loop-<KEY>, confirm it, never commit on main', async () => {
   const { calls } = await run(withKey())
   const p = calls.find(c => c.stage === 'implement').prompt
-  assert.match(p, /task-loop-<KEY>/)
+  assert.doesNotMatch(p, /task-loop-<KEY>/)
+  assert.doesNotMatch(p, /never commit on `?main/)
+  assert.match(p, /Branch and commit policy/)
   assert.match(p, /git branch --show-current/)
-  assert.match(p, /main/)
-  assert.match(p, /branch/i)
+  assert.match(p, /base branch/)
+  assert.match(p, /check the recorded base branch back out/)
 })
 
 test('ANT-22: test-writer and test-runner contracts: same work branch, verified before committing/running', async () => {
   const { calls } = await run(withKey(), { plan: tested })
   for (const s of ['write-tests', 'run-tests']) {
     const p = calls.find(c => c.stage === s).prompt
-    assert.match(p, /task-loop-<KEY>/, s)
+    assert.doesNotMatch(p, /task-loop-<KEY>/, s)
+    assert.doesNotMatch(p, /never commit on `?main/, s)
+    assert.match(p, /Branch and commit policy/, s)
     assert.match(p, /git branch --show-current/, s)
+    assert.match(p, /check the recorded base branch back out/, s)
   }
-  assert.match(calls.find(c => c.stage === 'write-tests').prompt, /never commit on `?main/)
 })
 
 test('ANT-22: IMPLEMENT schema requires a string branch', async () => {
