@@ -388,31 +388,93 @@ the item's Acceptance names no check.
   models:  { 'spec-writer': 'fable' },   // optional: role -> model, per run
   efforts: { implementer: 'high' },      // optional: role -> low | medium | high | xhigh | max
   placement: { mode: 'branch', name: 'task-loop-ANT-11' },  // optional: where the run commits; default { mode: 'current' }
+  // placement: { mode: 'worktree', name: 'task-loop-ANT-11', path: 'E:/repo/.anthill/worktrees/task-loop-ANT-11' }
 }
 ```
 
 - **F-TL-L06** `placement` says where the run commits. The controller
-  prepares it before launch; roles verify it and never switch it. Shapes:
-  `{ mode: 'current' }` (commit on the branch checked out at launch) and
-  `{ mode: 'branch', name }` (commit on branch `name`, which the checkout must
-  already be on). Omitted means `{ mode: 'current' }`. An unknown mode, a
-  `branch` without a non-empty `name`, or `worktree` (not yet supported) ends
-  the run at once with `outcome: blocked`, `reason: "bad args: …"`. Each mode
-  is one self-contained entry in the script's mode table, so a further mode
-  such as `{ mode: 'worktree', name, path }` is added without touching the
-  others.
+  prepares it before launch; roles verify it and never create, remove or
+  switch a branch or a worktree. Shapes:
+  - `{ mode: 'current' }`: commit on the branch the item's repo has checked
+    out at launch.
+  - `{ mode: 'branch', name }`: commit on branch `name`, which the checkout
+    must already be on.
+  - `{ mode: 'worktree', name, path }`: commit on branch `name` in the git
+    worktree at the absolute directory `path`.
+
+  Omitted means `{ mode: 'current' }`. A non-object placement, an unknown
+  mode, a `branch` without a non-empty `name`, or a `worktree` with a missing
+  or empty `name` or `path`, a relative `path` (an absolute path starts with
+  a drive letter and a separator, `/` or `\\`) or a `'` in `name` or `path`
+  ends the run at once with `outcome: blocked`, `reason: "bad args: …"` and
+  no agent. The `'` is rejected because roles quote both values as `'<…>'` in
+  shell commands. Other keys on the placement object are ignored. A trailing
+  separator on `path` is trimmed. Each mode is one self-contained entry in
+  the script's mode table. The script has no filesystem access: the plan
+  stage checks that `path` is a worktree (F-TL-L08).
 - **F-TL-L07** The plan stage resolves the expected branch: for `current`,
-  the output of `git branch --show-current` at launch; for `branch`, `name`,
-  provided the checkout is already on it, else the run ends `blocked` with
-  reason `placement mismatch: expected <name>, found <current>`. The expected
-  branch is returned by the plan call (`branch`) and passed to every
-  implementer, test-writer and test-runner prompt as `EXPECTED BRANCH`.
-  Before committing (test-runner: before running anything) each of those roles
-  runs `git branch --show-current`; a result other than the expected branch
-  returns `blocked` with reason
+  the output of `git branch --show-current` at launch; for `branch` and
+  `worktree`, `name`, provided the checkout (for `worktree`, the worktree at
+  `path`, verified with `git -C '<path>' branch --show-current`) is on it,
+  else the run ends `blocked` with reason
+  `placement mismatch: expected <name>, found <current>` (worktree:
+  `placement mismatch: expected worktree <path> on <name>, found <toplevel or
+  the git error> on <current>`). The expected branch is returned by the plan
+  call (`branch`) and passed to every implementer, test-writer and
+  test-runner prompt as `EXPECTED BRANCH`. Before committing (test-runner:
+  before running anything) each of those roles runs
+  `git branch --show-current` (worktree placement:
+  `git -C '<CHECKOUT>' branch --show-current`); a result other than the
+  expected branch returns `blocked` with reason
   `placement mismatch: expected <x>, found <y>`. Role contracts name no
   branch and run no checkout or switch. The run's return value reports
-  `placement: { mode, branch }`.
+  `placement: { mode, branch, path }`; `path` is `''` in `current` and
+  `branch` modes.
+- **F-TL-L08** Worktree facts. In worktree mode the plan returns `root` (the
+  installation root) and `repo` (the main checkout) in addition to `branch`.
+  The lead takes `root` from the `root` field of `anthill backlog work
+  --json` when it has one, else from `git rev-parse --show-toplevel` run in
+  the session's working directory; `repo` is the first `worktree` entry of
+  `git -C '<path>' worktree list --porcelain`. The plan blocks, with a
+  `placement mismatch: …` reason, when `path` is not the toplevel of a linked
+  worktree, when its branch is not `name`, when `path` is the main checkout,
+  or when `root` has no `.anthill/` directory. After the plan the script
+  blocks with `placement mismatch: expected <name>, found <branch>` when the
+  plan's `branch` is not `name`, and with `plan: worktree placement: root or
+  repo not reported` when `root` or `repo` is empty. Every later prompt then
+  carries `PLACEMENT`, `ROOT`, `REPO`, `CHECKOUT` and `BRANCH` lines, names
+  the work directory as an absolute path under `ROOT`, and writes every
+  `anthill` command as `anthill --root '<ROOT>' …`. The plan prompt carries
+  the `PLACEMENT` line only. `PLACEMENT` appears in every mode on every
+  stage; `ROOT`, `REPO`, `CHECKOUT` and `BRANCH` appear in worktree mode
+  only. The explore brief names `CHECKOUT` as the repo. The script uses no
+  agent `isolation` option and emits no git or worktree command in any
+  outcome.
+- **F-TL-L09** Path-bound gates and recipes. A gate or recipe bound to one
+  fixed path or one tool instance (a Unity Editor bound to one project path)
+  carries a `Path-bound: <what it is bound to>` entry in its section of
+  `.anthill/task-loop/bindings.md`. In worktree mode the plan blocks with
+  `worktree placement: <the build gate | the test compile gate | recipe
+  <mode>> is path-bound: <its Path-bound value>` when the item's repo build
+  gate, or (tested modes) its test compile gate or the recipe of one of its
+  tested modes, carries the entry. Leases in `.anthill/resources.md` apply in
+  every placement; a lease on the repo's checkout is a lease on `CHECKOUT`.
+- **F-TL-L10** Worktree lifecycle. The controller creates the worktree
+  before launch (`git -C '<repo>' worktree add -b <name> '<path>' <base>`,
+  without `-b` when the branch exists; a worktree already listed on
+  `refs/heads/<name>` at `path` is reused; a `path` that exists on another
+  branch is not launched). The default location is
+  `<ROOT>/.anthill/worktrees/<name>`, which the scaffold ignore rule
+  `.anthill/worktrees/` covers. The loop never creates or removes a
+  worktree. On `blocked`, `escalate` or `review` the worktree and its branch
+  stay, and a relaunch with the same placement continues in them: the plan
+  re-verifies and the role checks pass because the branch is still checked
+  out there.
+- **F-TL-L11** Runs with `until` `research` or `spec` ignore placement in
+  every mode: the args are still validated, the lead skips its placement step
+  and returns `branch`, `root` and `repo` as `''`, no prompt carries worktree
+  facts, and the script runs no worktree check. Worktree mode is for runs
+  that reach implement.
 
 - **F-TL-L05** `models` and `efforts` override the §4.2 table for this run
   only. Each is an object whose keys are role names from §4.2 and whose
@@ -700,7 +762,7 @@ const STAGES = ['plan', 'research', 'research-review', 'explore', 'spec', 'spec-
 // wroteBriefSpec reports the brief spec written in the same call (F-TL-S01)
 const PLAN = { type: 'object',
   required: ['status', 'reason', 'claimed', 'item', 'slots', 'testReportResult', 'testModes',
-             'needsResearch', 'missingRecipes', 'wroteBriefSpec'],
+             'needsResearch', 'missingRecipes', 'wroteBriefSpec', 'branch', 'root', 'repo'],
   properties: {
     status: { enum: ['ok', 'blocked'] },
     reason: STR,
@@ -716,6 +778,9 @@ const PLAN = { type: 'object',
     needsResearch: BOOL,
     missingRecipes: { type: 'array', items: { enum: TEST_MODES } },
     wroteBriefSpec: BOOL,
+    branch: STR,    // the confirmed branch (F-TL-L07); '' when placement is ignored (F-TL-L11)
+    root: STR,      // worktree placement: the installation root; '' otherwise (F-TL-L08)
+    repo: STR,      // worktree placement: the main checkout; '' otherwise
   } }
 
 // research, explore, spec, revisions — one generic stage result
@@ -779,7 +844,7 @@ const CLASSIFY = { type: 'object', required: ['cause', 'rationale', 'instruction
   },
   commits: ['abc1234'],
   branch: 'task-loop-ANT-11',      // the confirmed branch the commits land on; '' before plan resolves it
-  placement: { mode: 'branch', branch: 'task-loop-ANT-11' },  // the resolved placement
+  placement: { mode: 'branch', branch: 'task-loop-ANT-11', path: '' },  // the resolved placement; path is the worktree directory or ''
   workDir: '.anthill/backlog/work/ANT-11',
   reviewFile: '.anthill/backlog/work/ANT-11/spec.md',  // outcome review
   reason: '…',                                          // outcome blocked
@@ -1069,6 +1134,11 @@ Notes on the script:
   (an empty array when the item names none), and each runner return replaces
   `out.evidence.tests` and `out.evidence.acceptance`: no check from an earlier
   fix round survives.
+- `facts()` carries `PLACEMENT` in every mode and `ROOT`, `REPO`, `CHECKOUT`
+  and `BRANCH` in worktree mode. The prompt builders name the work
+  directory under `ROOT` in worktree mode; `workDir`, `reviewFile`, the
+  escalation contexts and the deliver argv stay relative to the
+  installation root, where the controller runs (F-TL-L08).
 
 ### 3.13 The plan stage contract (lead)
 
@@ -1096,6 +1166,29 @@ The plan prompt instructs, in order:
    (F-TL-T01); list in `missingRecipes` each tested mode bindings has no
    recipe for; set `needsResearch` when the item states open questions that
    no slot answers.
+5a. Placement: the prompt's `PLACEMENT` line. When `until` is `research` or
+   `spec`, skip this step and return `branch`, `root` and `repo` as `''`.
+   `mode=current`: run `git branch --show-current` and return it as
+   `branch`. `mode=branch`: run `git branch --show-current`; return `name`
+   as `branch` only when the current branch equals it, else status
+   `blocked` with reason `placement mismatch: expected <name>, found
+   <current>`. `mode=worktree name=<name> path=<path>`: run
+   `git -C '<path>' rev-parse --show-toplevel` and
+   `git -C '<path>' branch --show-current`; the toplevel must be the same
+   directory as `path` and the branch must equal `name`, else `blocked`
+   with `placement mismatch: expected worktree <path> on <name>, found
+   <toplevel or the git error> on <current>`. `repo` is the path on the
+   first `worktree` line of `git -C '<path>' worktree list --porcelain`;
+   when it is the same directory as `path`: `blocked` with `placement
+   mismatch: <path> is the main checkout, not a linked worktree`. `root` is
+   the `root` field of step 1's JSON when it has one, else
+   `git rev-parse --show-toplevel` run without cd; without a `.anthill/`
+   directory there: `blocked` with `placement mismatch: no .anthill/ at
+   <root>`. Directories compare ignoring separator style, a trailing
+   separator and drive-letter case. Return `name` as `branch`, plus `root`
+   and `repo`. Then the path-bound check (F-TL-L09). In every other case
+   return `root` and `repo` as `''`. Never create, remove or switch a
+   branch or a worktree.
 6. Brief spec: when the spec slot is empty, the depth resolves to `brief`
    (F-TL-P02, from the copied booleans and the prompt's `specDepth`) and
    `until` is not `research`, record `anthill backlog stage <KEY> spec
@@ -1226,6 +1319,18 @@ forbidden step (F-TL-F05: the implementer receives no test command).
     `close`, `release` and `approve` are never yours — a hard stop is a
     `blocked` return, and the controller records it.
   - Read `instructions.md` when its slot is filled.
+  - Worktree placement (the prompt has `ROOT` and `CHECKOUT` lines): the
+    code under change is the git worktree at `CHECKOUT`, on `BRANCH`;
+    `REPO` is the main checkout. Run every command that touches the code
+    as `cd '<CHECKOUT>' && …` or `git -C '<CHECKOUT>' …`, use absolute
+    paths under `CHECKOUT` for Read, Edit and Write, and run a bindings
+    command meant for the item's repo inside `CHECKOUT`. Never edit,
+    commit, check out or switch anything in `REPO`, and never create or
+    remove a worktree. Pass `--root '<ROOT>'` to every `anthill` command.
+    Read the work directory, `.anthill/task-loop/bindings.md` and
+    `.anthill/resources.md` under `ROOT`, and resolve every relative slot
+    `path` against `ROOT`. A lease on the repo's checkout is a lease on
+    `CHECKOUT`.
   - Never contact the user, never spawn agents, never launch workflows.
   - Return only the structured result. `blocked` with a reason when you
     cannot proceed; `escalate` with the full escalation body (question,
@@ -1277,7 +1382,7 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
   (`anthill-claude/skills/explore/SKILL.md:12-35`): repo and stack, the task
   (the item and `spec.md` when filled, else `requirements.md`), a numbered
   list of what to find, a 900-word cap — plus a `REPORT TO <dir>/context.md`
-  line.
+  line. In worktree mode the repo is `CHECKOUT`.
 - It writes its report to `context.md` through the `REPORT TO` clause in
   `worker-explore` (§7.2): the one file an explorer may write.
 - Must not: recommend, edit any other file.
@@ -1300,7 +1405,8 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
 **implementer** — the change, and delivery on the trivial path.
 - Reads `spec.md` and `context.md` (and, in a fix round, the lead's
   instructions and the failure excerpts in its prompt). Before the first
-  change it runs `git branch --show-current`, which must equal the
+  change it runs `git branch --show-current` (worktree placement:
+  `git -C '<CHECKOUT>' branch --show-current`), which must equal the
   `EXPECTED BRANCH` in its prompt (F-TL-L07), else it returns `blocked`
   `placement mismatch: expected <x>, found <y>`. It never creates, checks out
   or switches a branch; the contract names no branch. It implements; runs the
@@ -1332,7 +1438,8 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
   tests for conventions. Writes test cases derived from the spec and
   acceptance, not from the implementation; runs the compile gate for tests
   from bindings; commits path-scoped; writes `tests.md` (F-TL-W17). Before committing it
-  runs `git branch --show-current`, which must equal the `EXPECTED BRANCH` in
+  runs `git branch --show-current` (worktree placement:
+  `git -C '<CHECKOUT>' branch --show-current`), which must equal the `EXPECTED BRANCH` in
   its prompt, else it returns `blocked` `placement mismatch`; it never
   creates, checks out or switches a branch. Commits follow the bindings
   "Branch and commit policy".
@@ -1346,7 +1453,8 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
 
 **test-runner** — the run, and delivery on the tested path.
 - Reads `tests.md` `## Recipe`, the recipes in bindings and the item's
-  `## Acceptance`; before running anything runs `git branch --show-current`,
+  `## Acceptance`; before running anything runs `git branch --show-current`
+  (worktree placement: `git -C '<CHECKOUT>' branch --show-current`),
   which must equal the `EXPECTED BRANCH` in its prompt, else it returns
   `blocked` `placement mismatch`, and never creates, checks out or switches a
   branch; takes any lease the recipe names, per
@@ -1643,8 +1751,28 @@ so these checks are the controller's:
 Gate overrides only when the user asked or granted it (e.g. `gates.spec:
 'agent'` on `build` to have a brief spec reviewed).
 
+**Placement.** `placement` says where the run commits. The controller
+prepares it before launch and the run only verifies it. Omitted, it means
+`{ mode: 'current' }`.
+- `current`: commit on the branch the item's repo has checked out.
+- `branch` `{ mode: 'branch', name }`: the controller creates and checks
+  out `name` in the item's repo before launch.
+- `worktree` `{ mode: 'worktree', name, path }`: the controller creates the
+  worktree with an absolute `path` (F-TL-L10). The default path is
+  `<ROOT>/.anthill/worktrees/<name>`, which `.anthill/worktrees/` ignores.
+
+Worktree mode is for runs that reach implement (`build`, `full`, `until`
+implement or end) while another run works on the same repo. The `spec` and
+`research` presets stop before implement, ignore placement and need none.
+Worktree mode is not available when bindings marks the item's build gate,
+test compile gate or a needed recipe `Path-bound:`; the plan blocks with
+`worktree placement: …`, and the run uses `current` or `branch`. Leases in
+`.anthill/resources.md` apply in every placement. The loop never removes a
+worktree: on `blocked`, `escalate` or `review` the controller keeps the
+worktree and the branch, and relaunches with the same placement.
+
 **4. Launch.** Call the Workflow tool with name `anthill-claude:task-loop`
-and `args: { key, preset, …overrides }` as a JSON object. Record the run on
+and `args: { key, preset, placement, …overrides }` as a JSON object. Concurrent build runs on one repo use one worktree each. Record the run on
 the task board row with the key. One launch per item; several items may run
 concurrently only on separate checkouts or when their territories do not
 overlap (stages on one checkout share it).
@@ -1659,7 +1787,18 @@ review or escalated stage the run ended on, F-TL-H03); then:
   that only the implementer produced does not close a tested item. Then
   `close --done`, or `close --reject "<what is missing>"`, then clear the
   slots to redo (`anthill backlog work <KEY> --clear test-report` …), write
-  the reason into `instructions.md`, and relaunch `build`.
+  the reason into `instructions.md`, and relaunch `build`. After
+  `close --done`, wrap up the placement: `current` has nothing to merge;
+  `branch`: merge `name` in the main checkout, then switch the main
+  checkout back; `worktree`, in the main checkout (`REPO`): run
+  `git merge-base --is-ancestor main <name>`; on exit 0 merge; otherwise
+  merge with `--no-commit`, re-run the build gate and the item's test
+  recipe on the merged result, and commit only when both pass (on a
+  conflict or a failure, `git merge --abort`, keep the worktree and report
+  it). Then run `git -C '<repo>' worktree remove '<path>'`, with `--force`
+  only after inspecting the leftover changes. Delete the branch
+  (`git branch -d <name>`) only when the user's instruction covers branch
+  deletion. Abandoning a run removes its worktree by the same rules.
 - `review` — read `reviewFile`. Summarise it to the user with a
   recommendation, pointing at the file. Apply the user's changes to the
   file. Relaunch (typically `build` after a spec review, `spec` after a
@@ -1678,7 +1817,8 @@ review or escalated stage the run ended on, F-TL-H03); then:
 **6. Never.** Hand-write an implementation brief for an item the loop can
 carry; edit `api.md`, `tests.md`, `test-report.md` or `evidence.md`; deliver
 on the loop's behalf; relaunch past an escalate gate without the user's say-so or a
-recorded grant.
+recorded grant; remove a worktree with `--force` without inspecting it;
+delete a run's branch without the user's instruction covering it.
 
 **Trivial path rule** (stated in the skill): an item whose `verify` calls
 for no tests is implemented and delivered by the implementer with the build
@@ -1788,11 +1928,13 @@ Template content:
 
 ## Build gate
 Command: <e.g. go build ./... && go vet ./...>
+Path-bound: <none | the path or single instance it is bound to; blocks worktree placement>
 Run by: the implementer, after every change, until exit 0. Evidence: command,
 exit code, last lines.
 
 ## Test compile gate
 Command: <e.g. go vet ./... ; dotnet build Tests.csproj>
+Path-bound: <none | the path or single instance it is bound to; blocks worktree placement>
 Run by: the test writer. Evidence: command, exit code.
 
 ## Test recipes
@@ -1813,6 +1955,7 @@ Lease: <…>
 ### unity-play
 Command: <e.g. nodev test playmode --filter <pattern>>
 Lease: <Unity Editor — per .anthill/resources.md>
+Path-bound: <e.g. the Unity Editor of this project path>
 
 ### ui-flow
 Command: <e.g. playwright test <spec>>
