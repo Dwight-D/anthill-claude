@@ -1037,7 +1037,8 @@ Notes on the script:
 
 The plan prompt instructs, in order:
 
-0. When `startAt` is set, step 6 (brief spec) is skipped and
+0. Step 6 (brief spec) begins with the sentence `Skip this step when
+   RESOLVED ARGUMENTS names a startAt.`; when skipped,
    `wroteBriefSpec` is false; the plan prompt carries `startAt=<value|none>`.
 1. `anthill backlog work <KEY> --init --json` — creates the work directory,
    prints item status, stage, claimant, `verify` and slot state. Report the
