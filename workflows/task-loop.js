@@ -28,7 +28,7 @@ const STAGES = ['plan', 'research', 'research-review', 'explore', 'spec', 'spec-
 
 const PLAN = { type: 'object',
   required: ['status', 'reason', 'claimed', 'item', 'slots', 'testReportResult', 'testModes',
-             'needsResearch', 'missingRecipes', 'wroteBriefSpec', 'branch'],
+             'needsResearch', 'missingRecipes', 'wroteBriefSpec', 'branch', 'root', 'repo'],
   properties: {
     status: { enum: ['ok', 'blocked'] },
     reason: STR,
@@ -45,6 +45,8 @@ const PLAN = { type: 'object',
     missingRecipes: { type: 'array', items: { enum: TEST_MODES } },
     wroteBriefSpec: BOOL,
     branch: STR,
+    root: STR,    // worktree placement: the installation root; '' otherwise
+    repo: STR,    // worktree placement: the main checkout; '' otherwise
   } }
 
 const STAGE = { type: 'object', required: ['status', 'reason', 'summary'],
@@ -135,11 +137,33 @@ function resolveArgs(raw) {
 }
 
 // Placement: where the run commits. Prepared by the controller; roles only verify it.
-// Each mode is one entry here; a later mode (worktree: name, path) adds an entry and touches no other.
+// Three modes (current, branch, worktree), one entry each here; the controller prepares each before launch.
+const ABS_PATH = /^(?:[A-Za-z]:[\\/]|\/|\\\\)/        // E:/x, E:\x, /e/x, /tmp/x, \\server\share
+const trimSep = s => String(s || '').trim().replace(/[\\/]+$/, '')
+// current and branch: an optional `checkout` (the item's repo directory, absolute, no ') the roles verify the branch in.
+const checkoutOf = o => {
+  if (o.checkout === undefined || o.checkout === null || o.checkout === '') return { value: '' }
+  const c = typeof o.checkout === 'string' ? o.checkout.trim() : ''
+  if (!c || !ABS_PATH.test(c)) return { error: `placement.checkout must be an absolute path: ${o.checkout}` }
+  if (c.includes("'")) return { error: "placement.checkout must not contain '" }
+  return { value: trimSep(c) || c }
+}
 const PLACEMENT_MODES = {
-  current: o => ({ mode: 'current' }),
-  branch: o => (typeof o.name === 'string' && o.name.trim())
-    ? { mode: 'branch', name: o.name.trim() } : { error: 'placement.branch needs a non-empty name' },
+  current: o => { const c = checkoutOf(o); return c.error ? c : { mode: 'current', ...(c.value ? { checkout: c.value } : {}) } },
+  branch: o => {
+    if (!(typeof o.name === 'string' && o.name.trim())) return { error: 'placement.branch needs a non-empty name' }
+    const c = checkoutOf(o)
+    return c.error ? c : { mode: 'branch', name: o.name.trim(), ...(c.value ? { checkout: c.value } : {}) }
+  },
+  worktree: o => {
+    const name = typeof o.name === 'string' ? o.name.trim() : ''
+    const path = typeof o.path === 'string' ? o.path.trim() : ''
+    if (!name) return { error: 'placement.worktree needs a non-empty name' }
+    if (!path) return { error: 'placement.worktree needs a non-empty path' }
+    if (!ABS_PATH.test(path)) return { error: `placement.worktree path must be absolute: ${path}` }
+    if ((name + path).includes("'")) return { error: "placement.worktree name and path must not contain '" }
+    return { mode: 'worktree', name, path: trimSep(path) || path }
+  },
 }
 function resolvePlacement(raw) {
   if (raw === undefined || raw === null) return { value: { mode: 'current' } }
@@ -156,17 +180,25 @@ const a = resolveArgs(args)
 if (a.error) return { outcome: 'blocked', key: args && args.key, reason: `bad args: ${a.error}`,
                       heldClaim: false, stage: '', controllerCommands: [], agents: 0 }
 
+const ignored = a.until === 'research' || a.until === 'spec'   // runs that stop before implement ignore placement
 let KEY = a.key
 const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, testModes: [],
-              stagesRun: [], agents: 0, fixRounds: 0, continuations: 0, brokenTests: [], deliveredBy: null, evidence: {}, commits: [], branch: '', placement: a.placement,
+              stagesRun: [], agents: 0, fixRounds: 0, continuations: 0, brokenTests: [], deliveredBy: null, evidence: {}, commits: [], branch: '', placement: { mode: a.placement.mode, branch: '', path: a.placement.path || '' },
               followups: [], controllerCommands: [], heldClaim: false, takenOverFrom: '',
               workDir: `.anthill/backlog/work/${KEY}`,
               models: Object.fromEntries(Object.entries(a.roles).map(([k, v]) => [k, v.model])) }
 const classifications = []
 let lastReport = null
 let expectedBranch = ''
+let place = null                     // worktree mode, after plan: { root, repo, checkout, branch }
 const handle = () => `task-loop:${KEY}`
 const dir = () => `.anthill/backlog/work/${KEY}`
+const wdir = () => place ? `${place.root}/.anthill/backlog/work/${KEY}` : dir()
+const cli = () => place ? `anthill --root '${place.root}'` : 'anthill'
+const checkoutDir = () => place ? place.checkout : (a.placement.checkout || '')
+const checkoutLine = () => checkoutDir() ? [`CHECKOUT: ${checkoutDir()}`] : []
+const placementLine = p => p.mode === 'branch' ? `mode=branch name=${p.name}`
+  : p.mode === 'worktree' ? `mode=worktree name=${p.name} path=${p.path}` : 'mode=current'
 const STOP = Symbol('stop')
 const stop = (outcome, fields) => ({ [STOP]: true, outcome, ...fields })
 
@@ -289,7 +321,14 @@ try {
   out.testModes = plan.testModes
   expectedBranch = plan.branch || ''
   out.branch = plan.branch || ''
-  out.placement = { mode: a.placement.mode, branch: plan.branch }
+  out.placement = { mode: a.placement.mode, branch: plan.branch || '', path: a.placement.path || '' }
+  if (a.placement.mode === 'worktree' && !ignored) {
+    if (plan.branch !== a.placement.name)
+      throw stop('blocked', { reason: `placement mismatch: expected ${a.placement.name}, found ${plan.branch || '(none)'}` })
+    const root = trimSep(plan.root), repo = trimSep(plan.repo)
+    if (!root || !repo) throw stop('blocked', { reason: 'plan: worktree placement: root or repo not reported' })
+    place = { root, repo, checkout: a.placement.path, branch: a.placement.name }
+  }
   const tested = plan.testModes.some(m => TESTED.includes(m))
   out.path = tested ? 'tested' : 'trivial'
   let ranSpec = false, specRole = 'spec-writer'
@@ -408,10 +447,12 @@ function facts(stage, extra, noStageCommand) {
   return [
     `KEY: ${KEY}`,
     `HANDLE: ${handle()}`,
-    `WORK DIRECTORY: ${dir()}`,
+    `PLACEMENT: ${placementLine(a.placement)}`,
+    ...(place ? [`ROOT: ${place.root}`, `REPO: ${place.repo}`, `CHECKOUT: ${place.checkout}`, `BRANCH: ${place.branch}`] : checkoutLine()),
+    `WORK DIRECTORY: ${wdir()}`,
     `STAGE: ${stage}`,
-    noStageCommand ? `Run no stage command.` : `First command: anthill backlog stage ${KEY} ${stage} --by ${handle()}`,
-    `Inputs: run \`anthill backlog work ${KEY} --json\` and read each slot's \`path\`.`,
+    noStageCommand ? `Run no stage command.` : `First command: ${cli()} backlog stage ${KEY} ${stage} --by ${handle()}`,
+    `Inputs: run \`${cli()} backlog work ${KEY} --json\` and read each slot's \`path\`.${place ? ' Resolve a relative path against ROOT.' : ''}`,
     ...(!noStageCommand && COMMITTING.includes(stage) ? [`EXPECTED BRANCH: ${expectedBranch}`] : []),
     ...extra,
   ].join('\n')
@@ -423,7 +464,8 @@ function planPrompt(args) {
     `HANDLE: ${handle()}`,
     `WORK DIRECTORY: ${dir()}`,
     `STAGE: plan`,
-    `PLACEMENT: ${args.placement.mode === 'branch' ? `mode=branch name=${args.placement.name}` : 'mode=current'}`,
+    `PLACEMENT: ${placementLine(args.placement)}`,
+    ...(args.placement.mode === 'worktree' ? [] : checkoutLine()),
     `RESOLVED ARGUMENTS: preset=${args.preset} until=${args.until} specDepth=${args.specDepth} research=${args.research} gates.research=${args.gates.research} gates.spec=${args.gates.spec}`,
     `Spec depth rule for an empty spec slot: specDepth auto -> full when the requirements or research slot is filled, else brief; specDepth full or brief forces that depth. Write the brief spec only when the spec slot is empty, the depth resolves to brief and until is not research.`,
     `Follow your plan contract in order: work --init --json, claim, stage plan, copy the slot state, read the item and instructions and bindings, classify the test modes, then the brief spec.`,
@@ -431,23 +473,23 @@ function planPrompt(args) {
 }
 
 function researchPrompt() {
-  return facts('research', [`Write ${dir()}/research.md.`])
+  return facts('research', [`Write ${wdir()}/research.md.`])
 }
 
 function explorePrompt() {
   return facts('explore', [
-    `Brief for the explorer: repo = the current working directory. Task = the item, plus the spec when its slot is filled, else the requirements slot.`,
+    `Brief for the explorer: repo = ${place ? `${place.checkout} (the run's git worktree; use absolute paths under it)` : 'the current working directory'}. Task = the item, plus the spec when its slot is filled, else the requirements slot.`,
     `Find, as a numbered list: 1. the files and types the change touches; 2. their entry points, callers and tests; 3. the build and test commands; 4. the docs that cover them.`,
     `Cap: 900 words.`,
-    `REPORT TO ${dir()}/context.md`,
+    `REPORT TO ${wdir()}/context.md`,
   ])
 }
 
 function specPrompt(depth) {
   return facts('spec', [
     `Spec depth: ${depth}.`,
-    `Write ${dir()}/spec.md at depth ${depth}.`,
-    depth === 'brief' ? `Also read ${dir()}/context.md (the explorer has run since the plan call).` : `Read research, requirements, context and instructions when filled.`,
+    `Write ${wdir()}/spec.md at depth ${depth}.`,
+    depth === 'brief' ? `Also read ${wdir()}/context.md (the explorer has run since the plan call).` : `Read research, requirements, context and instructions when filled.`,
   ])
 }
 
@@ -460,7 +502,7 @@ function implementPrompt(c, evidence, waves) {
   if (c) lines.push(
     `FIX ROUND ${out.fixRounds}: the lead classified the last test report as a product bug.`,
     `Lead's instructions: ${c.instructions}`,
-    `Failure observations (fix against the spec; you have no test commands): see the Failures section of ${dir()}/test-report.md.`)
+    `Failure observations (fix against the spec; you have no test commands): see the Failures section of ${wdir()}/test-report.md.`)
   return facts('implement', lines)
 }
 
@@ -472,39 +514,39 @@ function writeTestsPrompt(c, misroutedReason, broken) {
   if (c && misroutedReason) lines.push(
     `FIX ROUND ${out.fixRounds}: the implementer returned misrouted: ${misroutedReason}. The fix is a test edit.`,
     `Lead's instructions: ${c.instructions}`,
-    `Edit only the test files listed in ${dir()}/tests.md.`)
+    `Edit only the test files listed in ${wdir()}/tests.md.`)
   else if (c) lines.push(
     `FIX ROUND ${out.fixRounds}: the lead classified the last test report as a test bug.`,
     `Lead's instructions: ${c.instructions}`,
-    `Edit only the test files listed in ${dir()}/tests.md.`)
+    `Edit only the test files listed in ${wdir()}/tests.md.`)
   return facts('write-tests', lines)
 }
 
 function runTestsPrompt(mode) {
   const lines = [`MODE: ${mode}`]
   lines.push(mode === 'from-report'
-    ? `From-report: read the passing ${dir()}/test-report.md, write evidence.md. Run nothing.`
+    ? `From-report: read the passing ${wdir()}/test-report.md, write evidence.md. Run nothing.`
     : `Write evidence.md only when your own Result is pass.`)
   return facts('run-tests', lines)
 }
 
 function classifyPrompt() {
   return facts('run-tests', [
-    `TASK: classify the failing test report in ${dir()}/test-report.md.`,
+    `TASK: classify the failing test report in ${wdir()}/test-report.md.`,
     `Fix rounds so far: ${out.fixRounds} of ${MAX_FIX_ROUNDS}.`,
-    `Also read ${dir()}/instructions.md when its slot is filled.`,
+    `Also read ${wdir()}/instructions.md when its slot is filled.`,
   ], true)
 }
 
 function reviewPrompt(which) {
   return facts(`${which}`, [
-    `TASK: review ${dir()}/${which}.md as the gate for the ${which} stage.`,
+    `TASK: review ${wdir()}/${which}.md as the gate for the ${which} stage.`,
   ], true)
 }
 
 function revisePrompt(which, findings) {
   return facts(which, [
-    `REVISION: a reviewer returned revise for ${dir()}/${which}.md. Apply these findings and rewrite the file:`,
+    `REVISION: a reviewer returned revise for ${wdir()}/${which}.md. Apply these findings and rewrite the file:`,
     ...findings.map((f, i) => `${i + 1}. issue: ${f.issue} / fix: ${f.fix}`),
   ])
 }
@@ -541,6 +583,7 @@ function roleContract(role) {
 - Read inputs through \`anthill backlog work <KEY> --json\`: use each slot's \`path\`. Never open \`*.attach\` files.
 - Write only the files your contract names. Run no \`anthill backlog\` verb except \`work\`, \`show\`, \`stage\` and those your contract names. \`block\`, \`close\`, \`release\` and \`approve\` are never yours: a hard stop is a \`blocked\` return, and the controller records it.
 - Read instructions.md when its slot is filled.
+- Worktree placement (your prompt has ROOT and CHECKOUT lines): the code under change is the git worktree at CHECKOUT, on BRANCH; REPO is the main checkout. Run every command that touches the code as \`cd '<CHECKOUT>' && …\` or \`git -C '<CHECKOUT>' …\`, use absolute paths under CHECKOUT for Read, Edit and Write, and run a bindings command meant for the item's repo inside CHECKOUT. Never edit, commit, check out or switch anything in REPO, and never create or remove a worktree. Pass \`--root '<ROOT>'\` to every \`anthill\` command. Read the work directory, \`.anthill/task-loop/bindings.md\` and \`.anthill/resources.md\` under ROOT, and resolve every relative slot \`path\` against ROOT. A lease on the repo's checkout (resources.md) is a lease on CHECKOUT.
 - Never contact the user, never spawn agents, never launch workflows.
 - Return only the structured result. Use \`blocked\` with a reason when you cannot proceed. Use \`escalate\` with the full escalation body (question, context, options with trade-offs, recommendation) when a decision is beyond your authority.`
   const contracts = {
@@ -551,7 +594,7 @@ PLAN (your prompt's STAGE is plan), in this order:
 3. \`anthill backlog stage <KEY> plan --by task-loop:<KEY>\`, only when the recorded stage is empty or plan. A recorded research-review, spec-review or other stage stays in place.
 4. Copy each slots.<name>.filled boolean and the test-report result from the JSON into the schema. Copy, never infer.
 5. Read the item (\`anthill backlog show <KEY>\`), instructions.md when filled, and .anthill/task-loop/bindings.md. Classify the test modes into a non-empty set: none = no verify or none; build = only a compile or build check; manual = a human look only; unit, http, unity-play, ui-flow = tested modes. List in missingRecipes each tested mode that bindings has no recipe for. Set needsResearch when the item states open questions that no slot answers.
-5a. Placement: your prompt's PLACEMENT line. Run \`git branch --show-current\`. mode=current: return it as branch. mode=branch: return name as branch only when the current branch equals it. When the branch is empty (detached) or differs from name, status blocked with reason \`placement mismatch: expected <name>, found <current>\`. Never create or switch a branch.
+5a. Placement: your prompt's PLACEMENT line. When until is research or spec, skip this step and return branch, root and repo as '' (the run stops before implement). mode=current: run \`git -C '<CHECKOUT>' branch --show-current\` (CHECKOUT is your prompt's CHECKOUT line; without one, \`git branch --show-current\`) and return it as branch. mode=branch: run the same command; return name as branch only when the current branch equals it; when the branch is empty (detached) or differs, status blocked with reason \`placement mismatch: expected <name>, found <current>\`. mode=worktree name=<name> path=<path>: run \`git -C '<path>' rev-parse --show-toplevel\` and \`git -C '<path>' branch --show-current\`; the toplevel must be the same directory as path and the branch must equal name, else status blocked with reason \`placement mismatch: expected worktree <path> on <name>, found <toplevel or the git error> on <current>\`. repo = the path on the first \`worktree\` line of \`git -C '<path>' worktree list --porcelain\` (the main checkout); when it is the same directory as path, status blocked with reason \`placement mismatch: <path> is the main checkout, not a linked worktree\`. root = the \`root\` field of step 1's JSON when it has one, else \`git rev-parse --show-toplevel\` run without cd; when root has no \`.anthill/\` directory, status blocked with reason \`placement mismatch: no .anthill/ at <root>\`. Compare directories ignoring separator style, a trailing separator and drive-letter case. Return name as branch, and root and repo. Then the path-bound check: when .anthill/task-loop/bindings.md marks with a \`Path-bound:\` entry the build gate, or (tested modes) the test compile gate or the recipe of any of the item's tested modes, for the item's repo, status blocked with reason \`worktree placement: <the build gate | the test compile gate | recipe <mode>> is path-bound: <its Path-bound value>\`. In every mode return root and repo as '' unless mode=worktree resolved them. Never create, remove or switch a branch or a worktree.
 6. Brief spec: When the spec slot is empty, the depth resolves to brief and until is not research, run \`anthill backlog stage <KEY> spec --by task-loop:<KEY>\` and write spec.md at depth brief from the item and instructions.md: first line \`# Spec — <KEY>\`, then \`Depth: brief\`, then the headings Goal, Design (approach hints, 1-10 lines), Files (each with one line of intent), Tests (the tests that cover the change and their mode, or "none (trivial path: <reason>)"), Acceptance, How to verify (build gate command; test recipe names from bindings). 10 to 30 lines in total. Name per change the implementation files, the tests and whether it is on the trivial path. Never give the implementer a "run these tests" done check. Set wroteBriefSpec true; otherwise wroteBriefSpec false.
 SPEC (a separate brief-spec call, STAGE spec): the same brief spec instructions, plus read context.md.
 CLASSIFY (your prompt says TASK: classify): read test-report.md, spec.md, api.md, tests.md, instructions.md (when filled) and the test files tests.md names. Return the cause (product-bug: the implementation contradicts the spec or acceptance; test-bug: a test contradicts the spec, api.md or acceptance; environment: the run could not execute; unclear) and instructions for the fixing role, stated as what is wrong against the spec, not as code. Precedence: the evidence rules (a failing test that tests.md does not list, or a failing acceptance check, never goes to the test-writer; an unlisted test that also fails without the run's changes, or a run that could not execute, is environment, otherwise an unlisted test is product-bug and a failing acceptance check is product-bug, environment or unclear), then the controller's routing in instructions.md (a line naming the fixing role for a failing listed test decides test-bug for the test-writer or product-bug for the implementer, never overrides environment, and a routing rule 1 forbids makes the cause unclear), then the cause definitions above; a failing test whose own setup (Arrange) prevents the behaviour under test is a test-bug.
@@ -571,20 +614,20 @@ Must not: edit code; decide questions requirements.md leaves open (escalate inst
 Read the gated file, the item, requirements.md and instructions.md. Check completeness against the item's acceptance, internal consistency, claims about code (spot-check the file:line references) and, for a spec, that it names per change the implementation files, the tests and the path, and gives the implementer no "run these tests" done check. Return pass; revise with concrete findings (issue and fix); or escalate when the output rests on an undecided product question. You run no stage command.
 Must not: create, edit or delete any file.`,
     implementer: `ROLE: implementer. You make the change, and on the trivial path supply the evidence the controller delivers.
-Read context.md when filled and spec.md as follows: a brief spec whole; a full spec is a core (Goal, Design, Waves index, Acceptance, How to verify) plus one section per wave, so read the core, run \`grep -n '^#' spec.md\`, then read only the sections of the waves you implement (a prompt line \`WAVES: <ids>\` names them). (In a fix round, the lead's instructions and the failure observations in your prompt). Before the first change run \`git branch --show-current\`: it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Implement. Run the build gate from .anthill/task-loop/bindings.md until it passes. When the gate cannot pass because existing test files no longer compile under your change, do not edit them: return the gate as it exits and list those files in brokenTests (the test-writer repairs them); a failing gate with empty brokenTests blocks the run. When you cannot finish every wave in your turn, commit the finished waves, write no api.md and return status \`partial\` with remaining = the unfinished wave ids; a fresh implementer continues (at most 2 continuations). followups are for out-of-scope finds only, never for unfinished work. Commit path-scoped with the key in the message, per "Branch and commit policy" in .anthill/task-loop/bindings.md (commit conventions). Return in \`branch\` the branch you confirmed. In a fix round, when the lead's instructions require creating, editing or deleting a test file or fixture, make no change and return status \`misrouted\` with a reason naming the test and why the fix belongs to the test-writer; buildGate {command:'', exitCode:0}, commits [], branch = current branch; write no api.md. Write api.md last: \`# API — <KEY>\`, ## Summary (one paragraph), ## Interfaces (per public symbol, endpoint or command: exact signature, behaviour, errors), ## Edge cases, ## Files changed (paths, one line each), ## Commits (hashes, one per line), ## Build gate (command, exit code, last lines of output).
+Read context.md when filled and spec.md as follows: a brief spec whole; a full spec is a core (Goal, Design, Waves index, Acceptance, How to verify) plus one section per wave, so read the core, run \`grep -n '^#' spec.md\`, then read only the sections of the waves you implement (a prompt line \`WAVES: <ids>\` names them). (In a fix round, the lead's instructions and the failure observations in your prompt). Before the first change run \`git -C '<CHECKOUT>' branch --show-current\` (CHECKOUT is the prompt's CHECKOUT line, the item's repo checkout; without one, \`git branch --show-current\`): it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Implement. Run the build gate from .anthill/task-loop/bindings.md until it passes. When the gate cannot pass because existing test files no longer compile under your change, do not edit them: return the gate as it exits and list those files in brokenTests (the test-writer repairs them); a failing gate with empty brokenTests blocks the run. When you cannot finish every wave in your turn, commit the finished waves, write no api.md and return status \`partial\` with remaining = the unfinished wave ids; a fresh implementer continues (at most 2 continuations). followups are for out-of-scope finds only, never for unfinished work. Commit path-scoped with the key in the message, per "Branch and commit policy" in .anthill/task-loop/bindings.md (commit conventions). Return in \`branch\` the branch you confirmed. In a fix round, when the lead's instructions require creating, editing or deleting a test file or fixture, make no change and return status \`misrouted\` with a reason naming the test and why the fix belongs to the test-writer; buildGate {command:'', exitCode:0}, commits [], branch = current branch; write no api.md. Write api.md last: \`# API — <KEY>\`, ## Summary (one paragraph), ## Interfaces (per public symbol, endpoint or command: exact signature, behaviour, errors), ## Edge cases, ## Files changed (paths, one line each), ## Commits (hashes, one per line), ## Build gate (command, exit code, last lines of output).
 EVIDENCE: yes (trivial path only): after the build gate passes and the commits, and before writing api.md, run the acceptance checks: read the item's ## Acceptance (\`anthill backlog show <KEY>\`), identify every evidence command or check it names (a named check without a literal command becomes the command that performs it), run each, and report each in acceptanceChecks (check = the acceptance wording, command, exitCode, passed, tail = last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). A failing check is fixed against the spec and re-run, like the build gate. A check that still fails or cannot run: return blocked with reason "acceptance check failed: <check>: <command> (exit <code>)", write no api.md and no evidence.md. A check that is a test suite, test recipe or test runner is not yours: return blocked with reason "acceptance check is a test on the trivial path: <check>". All checks pass, or none named: write api.md, then evidence.md with \`# Evidence — <KEY>\`, \`Path: trivial\`, then ## Build gate (implementer, api.md) and ## Commits, both copied verbatim from api.md, and ## Acceptance checks (one entry per check: check, command, exit code, last lines; or the line "none named"); add no other claim. Run no \`anthill backlog\` deliver or stage-deliver command: the controller delivers from your return.
 With EVIDENCE: no, run no acceptance check and write no evidence.md.
 A prompt that says RESUME: api.md exists from an earlier launch; re-run the build gate and the acceptance checks (no fixing), update api.md's Build gate section, write evidence.md; a check that does not pass returns blocked as above; make no other change.
 Allowed evidence: the build gate (command, exit code) and, with EVIDENCE: yes, the acceptance checks (command, exit code, last lines). Nothing else.
 Must not: create, edit or delete test files or fixtures; run any test suite, test recipe or test runner; claim tests pass; deliver, ever.`,
     'test-writer': `ROLE: test-writer. You write the tests.
-Read spec.md (its Tests and Acceptance), api.md, the item's verify and Acceptance, the test recipes in .anthill/task-loop/bindings.md and existing tests for conventions. Write test cases derived from the spec and acceptance, not from the implementation. Before committing run \`git branch --show-current\`: it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Run the test compile gate from bindings; commit path-scoped with the key in the message, per "Branch and commit policy" in .anthill/task-loop/bindings.md (commit conventions). Write tests.md: \`# Tests — <KEY>\`, ## Cases (numbered: case -> which acceptance line or spec requirement it covers), ## Files (test files created or modified), ## Recipe (test mode(s) and the bindings recipe name(s) the runner uses, with arguments), ## Commits, ## Compile gate (command, exit code, last lines of output).
+Read spec.md (its Tests and Acceptance), api.md, the item's verify and Acceptance, the test recipes in .anthill/task-loop/bindings.md and existing tests for conventions. Write test cases derived from the spec and acceptance, not from the implementation. Before committing run \`git -C '<CHECKOUT>' branch --show-current\` (CHECKOUT is the prompt's CHECKOUT line, the item's repo checkout; without one, \`git branch --show-current\`): it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Run the test compile gate from bindings; commit path-scoped with the key in the message, per "Branch and commit policy" in .anthill/task-loop/bindings.md (commit conventions). Write tests.md: \`# Tests — <KEY>\`, ## Cases (numbered: case -> which acceptance line or spec requirement it covers), ## Files (test files created or modified), ## Recipe (test mode(s) and the bindings recipe name(s) the runner uses, with arguments), ## Commits, ## Compile gate (command, exit code, last lines of output).
 A prompt with BROKEN TESTS: edit only the listed files, only to restore compilation (signatures, imports, names); change no assertion or expected value.
 In a fix round: edit only the test files listed in this run's tests.md. A failing test that tests.md does not list is outside the run.
 Allowed evidence: the tests compile.
 Must not: read implementation files beyond the signatures api.md lists (you may open a file api.md names to confirm a signature, never to derive expected behaviour); run the tests; edit implementation files; weaken or delete a test this run did not write; deliver.`,
     'test-runner': `ROLE: test-runner. You run the tests and, on a pass, supply the evidence the controller delivers.
-Read tests.md's Recipe section, the recipes in .anthill/task-loop/bindings.md and the item's ## Acceptance (\`anthill backlog show <KEY>\`). Before running anything run \`git branch --show-current\`: it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Take any lease a recipe names, per .anthill/resources.md; run each recipe; release the lease. Then run the acceptance checks: identify every evidence command or check the item's ## Acceptance names (a named check without a literal command becomes the command that performs it), run each, and report each in acceptanceChecks (check = the acceptance wording, command, exitCode, passed, tail = last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). A check whose command is a recipe run already recorded in this report is recorded from that run, not run again. A check that is a test is yours to run. Write test-report.md: \`# Test report — <KEY>\`, a blank line, then line 3 exactly \`Result: pass\` or \`Result: fail\` or \`Result: error\` (error = the run could not execute, as distinct from tests that ran and failed). Result is pass only when every run and every acceptance check passed. A failing acceptance check makes the Result fail.; an acceptance check that could not execute makes it error, ## Runs (per recipe: command, exit code, passed / failed / skipped counts), ## Acceptance checks (per check: check, command, exit code, last lines; or "none named"), ## Failures (per failure: test name, assertion, relevant output excerpt; each failing acceptance check too: check wording, expected outcome vs exit code, output excerpt), ## Output (last 80 lines of raw output per run).
+Read tests.md's Recipe section, the recipes in .anthill/task-loop/bindings.md and the item's ## Acceptance (\`anthill backlog show <KEY>\`). Before running anything run \`git -C '<CHECKOUT>' branch --show-current\` (CHECKOUT is the prompt's CHECKOUT line, the item's repo checkout; without one, \`git branch --show-current\`): it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Take any lease a recipe names, per .anthill/resources.md; run each recipe; release the lease. Then run the acceptance checks: identify every evidence command or check the item's ## Acceptance names (a named check without a literal command becomes the command that performs it), run each, and report each in acceptanceChecks (check = the acceptance wording, command, exitCode, passed, tail = last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). A check whose command is a recipe run already recorded in this report is recorded from that run, not run again. A check that is a test is yours to run. Write test-report.md: \`# Test report — <KEY>\`, a blank line, then line 3 exactly \`Result: pass\` or \`Result: fail\` or \`Result: error\` (error = the run could not execute, as distinct from tests that ran and failed). Result is pass only when every run and every acceptance check passed. A failing acceptance check makes the Result fail.; an acceptance check that could not execute makes it error, ## Runs (per recipe: command, exit code, passed / failed / skipped counts), ## Acceptance checks (per check: check, command, exit code, last lines; or "none named"), ## Failures (per failure: test name, assertion, relevant output excerpt; each failing acceptance check too: check wording, expected outcome vs exit code, output excerpt), ## Output (last 80 lines of raw output per run).
 When your own Result is pass, write evidence.md with \`# Evidence — <KEY>\`, \`Path: tested\`, ## Build gate (implementer, api.md), ## Compile gate (test-writer, tests.md), ## Test results (test-runner: your own Result line and Runs section), ## Acceptance checks (test-runner, test-report.md), ## Commits (from api.md and tests.md); each copied verbatim from its source; add no claim beyond those copies. Run no deliver or stage-deliver command: the controller delivers from your return.
 MODE from-report: read the passing test-report.md, copy its ## Acceptance checks section into evidence.md and its entries into acceptanceChecks, write evidence.md; run nothing. A report without an ## Acceptance checks section: write no evidence.md and return Result error.
 Allowed evidence: the runs' and acceptance checks' commands, exit codes, counts, output.

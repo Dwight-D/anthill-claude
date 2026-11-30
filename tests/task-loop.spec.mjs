@@ -1135,7 +1135,7 @@ test('ANT-35: placement bad shapes block with bad args and no agents', async () 
   const bad = [
     { mode: 'branch' }, { mode: 'branch', name: '' }, { mode: 'branch', name: '   ' }, { mode: 'branch', name: 7 },
     { mode: 'nope' }, {}, 'branch', 5, [],
-    { mode: 'worktree' }, { mode: 'worktree', name: 'w', path: '/tmp/w' },
+    { mode: 'worktree' },
   ]
   for (const placement of bad) {
     const { r, calls } = await run(withKey({ placement }))
@@ -1209,7 +1209,7 @@ test('ANT-35: role contracts forbid creating or switching branches and name no b
 test('ANT-35: plan contract blocks on placement mismatch and never switches', async () => {
   const { calls } = await run(withKey({ placement: { mode: 'branch', name: 'want-this' } }))
   assert.match(calls[0].prompt, /placement mismatch: expected <name>, found <current>/)
-  assert.match(calls[0].prompt, /Never create or switch a branch/)
+  assert.match(calls[0].prompt, /Never create, remove or switch a branch or a worktree/)
 })
 
 test('ANT-35: a plan block for placement mismatch ends the run blocked with that reason and no role runs', async () => {
@@ -1455,4 +1455,267 @@ test('ANT-29: spec doc and changelog state the build gate, partial continuation 
   assert.ok(DOC.includes('## Wave <id>'))
   assert.match(CHANGELOG, /Unreleased[\s\S]*?brokenTests/)
   assert.match(CHANGELOG, /Unreleased[\s\S]*?partial/)
+})
+
+// ---------------------------------------------------------------- ANT-38: worktree placement
+
+const W = { mode: 'worktree', name: 'task-loop-ANT-11', path: 'E:/r/.anthill/worktrees/task-loop-ANT-11' }
+const wtPlan = (o = {}) => () => plan({ testModes: ['unit'], branch: W.name, root: 'E:/r', repo: 'E:/r/code', ...o })
+
+test('ANT-38: valid worktree shapes are accepted and the trailing separator is trimmed', async () => {
+  const paths = [['E:/r/wt', 'E:/r/wt'], ['E:\\r\\wt', 'E:\\r\\wt'], ['/e/r/wt', '/e/r/wt'], ['/tmp/wt/', '/tmp/wt'], ['E:/r/wt/', 'E:/r/wt'], ['E:\\r\\wt\\', 'E:\\r\\wt']]
+  for (const [path, want] of paths) {
+    const { r } = await run(withKey({ placement: { mode: 'worktree', name: W.name, path } }), { plan: wtPlan() })
+    assert.equal(r.outcome, 'delivered', path)
+    assert.equal(r.placement.path, want, path)
+  }
+})
+
+test('ANT-38: bad worktree shapes block with bad args and no agents', async () => {
+  const bad = [
+    { mode: 'worktree' },
+    { mode: 'worktree', path: W.path },
+    { mode: 'worktree', name: W.name },
+    { mode: 'worktree', name: '  ', path: W.path },
+    { mode: 'worktree', name: W.name, path: '' },
+    { mode: 'worktree', name: W.name, path: '   ' },
+    { mode: 'worktree', name: W.name, path: 'rel/wt' },
+    { mode: 'worktree', name: W.name, path: 7 },
+    { mode: 'worktree', name: 7, path: W.path },
+    { mode: 'worktree', name: W.name, path: "E:/r/it's" },
+    { mode: 'worktree', name: "a'b", path: W.path },
+  ]
+  for (const placement of bad) {
+    const { r, calls } = await run(withKey({ placement }))
+    assert.equal(r.outcome, 'blocked', JSON.stringify(placement))
+    assert.match(r.reason, /^bad args: placement\.worktree/, JSON.stringify(placement))
+    assert.equal(r.heldClaim, false)
+    assert.deepEqual(r.controllerCommands, [])
+    assert.equal(r.agents, 0)
+    assert.equal(calls.length, 0)
+  }
+})
+
+test('ANT-38: a malformed worktree placement is bad args with any until', async () => {
+  for (const until of ['research', 'spec']) {
+    const { r, calls } = await run(withKey({ until, placement: { mode: 'worktree', name: W.name, path: 'rel' } }))
+    assert.equal(r.outcome, 'blocked')
+    assert.match(r.reason, /^bad args/)
+    assert.equal(calls.length, 0)
+  }
+})
+
+test('ANT-38: the plan prompt carries the worktree PLACEMENT line and no ROOT, REPO or CHECKOUT line', async () => {
+  const { calls } = await run(withKey({ placement: W }), { plan: wtPlan() })
+  const p = calls[0].prompt
+  assert.ok(p.includes('PLACEMENT: mode=worktree name=task-loop-ANT-11 path=E:/r/.anthill/worktrees/task-loop-ANT-11'))
+  assert.doesNotMatch(p, /^ROOT: /m)
+  assert.doesNotMatch(p, /^REPO: /m)
+  assert.doesNotMatch(p, /^CHECKOUT: /m)
+})
+
+test('ANT-38: worktree prompts after plan carry the placement facts and the --root form', async () => {
+  const { calls } = await run(withKey({ placement: W }), {
+    plan: wtPlan(),
+    'run-tests': [{ ...FAIL }, { ...PASS }],
+  })
+  const seen = new Set(calls.map(c => c.stage))
+  for (const s of ['explore', 'implement', 'write-tests', 'run-tests', 'classify']) assert.ok(seen.has(s), s)
+  for (const c of calls.filter(c => c.stage !== 'plan')) {
+    const p = c.prompt
+    assert.match(p, /^PLACEMENT: mode=worktree/m, c.stage)
+    assert.match(p, /^ROOT: E:\/r$/m, c.stage)
+    assert.match(p, /^REPO: E:\/r\/code$/m, c.stage)
+    assert.match(p, /^CHECKOUT: E:\/r\/\.anthill\/worktrees\/task-loop-ANT-11$/m, c.stage)
+    assert.match(p, /^BRANCH: task-loop-ANT-11$/m, c.stage)
+    assert.match(p, /^WORK DIRECTORY: E:\/r\/\.anthill\/backlog\/work\/ANT-11$/m, c.stage)
+    assert.ok(p.includes("anthill --root 'E:/r' backlog"), c.stage)
+  }
+})
+
+test('ANT-38: worktree explore prompt names absolute work files and the checkout as the repo', async () => {
+  const { calls } = await run(withKey({ placement: W }), { plan: wtPlan() })
+  const p = calls.find(c => c.stage === 'explore').prompt
+  assert.ok(p.includes('E:/r/.anthill/backlog/work/ANT-11/context.md'))
+  assert.ok(p.includes('E:/r/.anthill/worktrees/task-loop-ANT-11'))
+  assert.doesNotMatch(p, /repo = the current working directory/)
+})
+
+test('ANT-38: controller-facing values stay relative in worktree mode', async () => {
+  const { r } = await run(withKey({ placement: W }), { plan: wtPlan() })
+  assert.equal(r.outcome, 'delivered')
+  assert.equal(String(r.workDir).split('\\').join('/'), `.anthill/backlog/work/${KEY}`)
+  const dc = r.controllerCommands.find(c => c[2] === 'deliver')
+  const i = dc.indexOf('--evidence-file')
+  assert.ok(i > 0)
+  assert.equal(String(dc[i + 1]).split('\\').join('/'), EVIDENCE_FILE)
+})
+
+test('ANT-38: current and branch prompts carry PLACEMENT and no worktree fields; work directory is relative', async () => {
+  for (const placement of [undefined, { mode: 'current' }, { mode: 'branch', name: 'task-loop-ANT-11' }, { mode: 'current', checkout: 'E:/r/code' }, { mode: 'branch', name: 'task-loop-ANT-11', checkout: 'E:/r/code' }]) {
+    const { calls } = await run(withKey(placement ? { placement } : {}), {
+      plan: () => plan({ testModes: ['unit'], branch: 'task-loop-ANT-11' }),
+      'run-tests': [{ ...FAIL }, { ...PASS }],
+    })
+    assert.ok(calls.length > 3)
+    for (const c of calls) {
+      const label = `${JSON.stringify(placement)} ${c.stage}`
+      assert.match(c.prompt, /^PLACEMENT: /m, label)
+      assert.doesNotMatch(c.prompt, /^ROOT: /m, label)
+      assert.doesNotMatch(c.prompt, /^REPO: /m, label)
+      if (placement && placement.checkout) assert.match(c.prompt, /^CHECKOUT: E:\/r\/code$/m, label)
+      else assert.doesNotMatch(c.prompt, /^CHECKOUT: /m, label)
+      assert.doesNotMatch(c.prompt, /anthill --root '[^<]/, label)
+      if (c.stage !== 'plan') assert.match(c.prompt, /^WORK DIRECTORY: \.anthill\/backlog\/work\/ANT-11$/m, label)
+    }
+  }
+})
+
+test('ANT-38: a plan branch other than name blocks with placement mismatch; only plan runs', async () => {
+  const { r, stages } = await run(withKey({ placement: W }), { plan: wtPlan({ branch: 'other' }) })
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /placement mismatch: expected task-loop-ANT-11, found other/)
+  assert.deepEqual(stages, ['plan'])
+  assert.equal(r.controllerCommands.length, 1)
+  assert.deepEqual(r.controllerCommands[0].slice(0, 4), ['anthill', 'backlog', 'block', KEY])
+  assert.equal(r.placement.mode, 'worktree')
+  assert.equal(r.placement.path, W.path)
+})
+
+test('ANT-38: an empty root or repo from plan blocks; only plan runs', async () => {
+  for (const o of [{ root: '' }, { repo: '' }, { root: '', repo: '' }]) {
+    const { r, stages } = await run(withKey({ placement: W }), { plan: wtPlan(o) })
+    assert.equal(r.outcome, 'blocked', JSON.stringify(o))
+    assert.match(r.reason, /worktree placement: root or repo not reported/, JSON.stringify(o))
+    assert.deepEqual(stages, ['plan'])
+  }
+})
+
+test('ANT-38: plan schema requires string root and repo', async () => {
+  const { calls } = await run(withKey())
+  const s = calls[0].opts.schema
+  for (const k of ['root', 'repo']) {
+    assert.ok(s.required.includes(k), k)
+    assert.equal(s.properties[k].type, 'string', k)
+  }
+})
+
+test('ANT-38: the plan contract states the path-bound check; a path-bound block ends the run', async () => {
+  const { calls } = await run(withKey({ placement: W }), { plan: wtPlan() })
+  assert.ok(calls[0].prompt.includes('Path-bound:'))
+  assert.ok(calls[0].prompt.includes('worktree placement: <the build gate'))
+  const reason = 'worktree placement: the build gate is path-bound: E:/proj'
+  const { r, stages } = await run(withKey({ placement: W }), { plan: () => plan({ status: 'blocked', reason, branch: '', root: '', repo: '' }) })
+  assert.equal(r.outcome, 'blocked')
+  assert.ok(r.reason.includes(reason))
+  assert.deepEqual(stages, ['plan'])
+})
+
+test('ANT-38: the return value reports placement mode, branch and path', async () => {
+  let x = await run(withKey({ placement: W }), { plan: wtPlan() })
+  assert.equal(x.r.outcome, 'delivered')
+  assert.deepEqual(x.r.placement, { mode: 'worktree', branch: W.name, path: W.path })
+  x = await run(withKey({ placement: W }), { plan: null })
+  assert.equal(x.r.outcome, 'blocked')
+  assert.deepEqual(x.r.placement, { mode: 'worktree', branch: '', path: W.path })
+  x = await run(withKey(), { plan: () => plan({ branch: 'cur-branch' }) })
+  assert.deepEqual(x.r.placement, { mode: 'current', branch: 'cur-branch', path: '' })
+})
+
+test('ANT-38: no outcome emits a worktree command', async () => {
+  const outs = [
+    await run(withKey({ placement: W }), { plan: wtPlan() }),
+    await run(withKey({ placement: W }), { plan: wtPlan({ branch: 'other' }) }),
+    await run(withKey({ placement: W }), { plan: wtPlan(), 'run-tests': FAIL, classify: { cause: 'unclear', rationale: 'dunno', instructions: '' } }),
+    await run(withKey({ placement: W, until: 'spec' }), { plan: () => plan({ wroteBriefSpec: false, branch: '', root: '', repo: '' }) }),
+  ]
+  assert.deepEqual(outs.map(o => o.r.outcome), ['delivered', 'blocked', 'escalate', 'review'])
+  for (const { r } of outs) {
+    for (const c of r.controllerCommands) {
+      assert.deepEqual(c.slice(0, 2), ['anthill', 'backlog'])
+      assert.ok(!c.some(a => /worktree/.test(String(a))), JSON.stringify(c))
+    }
+  }
+  assert.doesNotMatch(SRC, /worktree (add|remove)|--force/)
+})
+
+test('ANT-38: until spec or research ignore worktree placement', async () => {
+  for (const until of ['spec', 'research']) {
+    const { r, calls } = await run(withKey({ until, placement: W }), { plan: () => plan({ wroteBriefSpec: false, branch: '', root: '', repo: '' }) })
+    assert.equal(r.outcome, 'review', until)
+    for (const c of calls) {
+      assert.doesNotMatch(c.prompt, /^CHECKOUT: /m, `${until} ${c.stage}`)
+      assert.doesNotMatch(c.prompt, /^ROOT: /m, `${until} ${c.stage}`)
+    }
+  }
+  const { calls } = await run(withKey({ until: 'spec', placement: W }), { plan: () => plan({ wroteBriefSpec: false, branch: '', root: '', repo: '' }) })
+  assert.match(calls[0].prompt, /until is research or spec, skip this step/)
+})
+
+test('ANT-38: worktree role contracts name the checkout forms and the frame rules', async () => {
+  const { calls } = await run(withKey({ placement: W }), { plan: wtPlan() })
+  for (const s of SWITCHERS) {
+    assert.ok(calls.find(c => c.stage === s).prompt.includes("git -C '<CHECKOUT>' branch --show-current"), s)
+  }
+  for (const c of calls.filter(c => c.stage !== 'plan')) {
+    assert.ok(c.prompt.includes("cd '<CHECKOUT>' &&"), c.stage)
+    assert.ok(c.prompt.includes("--root '<ROOT>'"), c.stage)
+    assert.ok(c.prompt.includes('never create or remove a worktree'), c.stage)
+    assert.doesNotMatch(c.prompt, /task-loop-<KEY>|base branch|back out|do not switch/, c.stage)
+  }
+})
+
+test('ANT-38: spec doc and changelog state worktree placement', () => {
+  assert.match(DOC, /worktree/)
+  assert.match(DOC, /Path-bound:/)
+  assert.match(DOC, /\.anthill\/worktrees\//)
+  assert.ok(DOC.includes("--root '<ROOT>'"))
+  assert.match(DOC, /F-TL-L10/)
+  assert.match(DOC, /F-TL-L11/)
+  assert.doesNotMatch(DOC, /not yet supported/)
+  assert.match(CHANGELOG, /Unreleased[\s\S]*?worktree/)
+})
+
+test('ANT-38: checkout is accepted for current and branch and trimmed', async () => {
+  for (const [checkout, want] of [['E:/r/code', 'E:/r/code'], ['E:\\r\\code', 'E:\\r\\code'], ['/e/r/code', '/e/r/code'], ['/tmp/code/', '/tmp/code'], ['E:/r/code/', 'E:/r/code']]) {
+    for (const placement of [{ mode: 'current', checkout }, { mode: 'branch', name: 'task-loop-ANT-11', checkout }]) {
+      const { r, calls } = await run(withKey({ placement }), { plan: () => plan({ branch: 'task-loop-ANT-11' }) })
+      assert.equal(r.outcome, 'delivered', JSON.stringify(placement))
+      assert.ok(calls[0].prompt.includes(`
+CHECKOUT: ${want}
+`), JSON.stringify(placement))
+    }
+  }
+})
+
+test('ANT-38: a bad checkout blocks with bad args placement.checkout and no agents', async () => {
+  for (const checkout of ['rel/code', '   ', 7, true, {}, "E:/r/it's"]) {
+    for (const base of [{ mode: 'current' }, { mode: 'branch', name: 'task-loop-ANT-11' }]) {
+      const placement = { ...base, checkout }
+      const { r, calls } = await run(withKey({ placement }))
+      assert.equal(r.outcome, 'blocked', JSON.stringify(placement))
+      assert.match(r.reason, /^bad args: placement\.checkout/, JSON.stringify(placement))
+      assert.equal(r.agents, 0)
+      assert.equal(calls.length, 0)
+    }
+  }
+})
+
+test('ANT-38: with a checkout, runs that stop before implement carry the CHECKOUT line', async () => {
+  for (const until of ['research', 'spec']) {
+    const { calls } = await run(withKey({ until, placement: { mode: 'current', checkout: 'E:/r/code' } }), { plan: () => plan({ wroteBriefSpec: false, branch: '' }) })
+    assert.ok(calls.length > 0)
+    for (const c of calls) assert.match(c.prompt, /^CHECKOUT: E:\/r\/code$/m, `${until} ${c.stage}`)
+  }
+})
+
+test('ANT-38: current and branch role contracts verify the branch with git -C CHECKOUT', async () => {
+  for (const placement of [{ mode: 'current', checkout: 'E:/r/code' }, { mode: 'branch', name: 'task-loop-ANT-11', checkout: 'E:/r/code' }]) {
+    const { calls } = await run(withKey({ placement }), { plan: () => plan({ testModes: ['unit'], branch: 'task-loop-ANT-11' }) })
+    assert.ok(calls[0].prompt.includes("git -C '<CHECKOUT>' branch --show-current"), 'plan')
+    assert.match(calls[0].prompt, /^CHECKOUT: E:\/r\/code$/m, 'plan')
+    for (const s of SWITCHERS) {
+      assert.ok(calls.find(c => c.stage === s).prompt.includes("git -C '<CHECKOUT>' branch --show-current"), s)
+    }
+  }
 })
