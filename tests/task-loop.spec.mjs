@@ -48,6 +48,8 @@ function st(o = {}) {
   }
 }
 const tested = (o = {}) => st({ ...o, plan: { test: ['unit'], ...(o.plan || {}) } })
+// context slot empty: the explore stage runs (F-IP-S01)
+const testedE = (o = {}) => tested({ filled: ['spec'], ...o })
 const deliverOnly = (o = {}) => tested({ filled: ['context', 'spec', 'api', 'tests', 'test-report'], report: 'pass', ...o })
 const bare = (o = {}) => st({ filled: [], plan: { research: '', spec: '', test: [] }, acceptance: false, ...o })
 const pre = s => ({ exitCode: 0, stdout: JSON.stringify(s) })
@@ -151,7 +153,7 @@ test('1.4 a state that is not an object is bad args', async () => {
 })
 
 test('1.5 presets are shorthand for until and gates (F-IP-L01): build runs to delivery with no review stop', async () => {
-  const { r, stages } = await run(withKey(), { state: () => st({ plan: { research: 'needed' } }) })
+  const { r, stages } = await run(withKey(), { state: () => st({ filled: ['spec'], plan: { research: 'needed' } }) })
   assert.equal(r.preset, 'build')
   assert.deepEqual(stages, ['explore', 'research', 'implement'])
   assert.equal(r.outcome, 'delivered')
@@ -230,7 +232,7 @@ test('2.3 the preflight role is loop-thinker, haiku, low, with an { exitCode, st
 })
 
 test('2.4 the script parses stdout with JSON.parse and takes item state from it (F-IP-I05)', async () => {
-  const { r, stages } = await run(withKey(), { preflight: () => pre(tested()) })
+  const { r, stages } = await run(withKey(), { preflight: () => pre(testedE()) })
   assert.deepEqual(stages, ['preflight', 'explore', 'implement', 'write-tests', 'run-tests'])
   assert.equal(r.path, 'tested')
 })
@@ -429,7 +431,7 @@ test('3.5 a filled slot resolves its question without a decided field (research,
 })
 
 test('3.6 a plan field holding a path is decided: no plan stage, no research, no spec run', async () => {
-  const { stages } = await run(withKey(), { state: st({ filled: ['context'], plan: { research: 'docs/r.md', spec: 'docs/s.md' } }) })
+  const { stages } = await run(withKey(), { state: () => { const s = st({ filled: ['context'], plan: { research: 'docs/r.md', spec: 'docs/s.md' } }); for (const k of ['research', 'spec']) s.slots[k] = { filled: true, kind: 'attached', path: `docs/${k}.md` }; return s } })
   assert.deepEqual(stages, ['implement'])
 })
 
@@ -462,6 +464,10 @@ test('3.9 plan schema: status, reason, research, spec, test, decided, wroteAccep
 
 test('3.10 the lead decision is obeyed: research needed from the lead runs the research stage; none skips it', async () => {
   let x = await run(withKey(), { state: st({ filled: ['context', 'spec'], plan: { research: '' } }), plan: lead({ research: 'needed', decided: ['research'] }) })
+  assert.deepEqual(x.stages, ['plan', 'research'])
+  assert.equal(x.r.outcome, 'review')
+  assert.equal(x.r.stage, 'research-review')
+  x = await run(withKey({ gates: { research: 'none' } }), { state: st({ filled: ['context', 'spec'], plan: { research: '' } }), plan: lead({ research: 'needed', decided: ['research'] }) })
   assert.deepEqual(x.stages, ['plan', 'research', 'implement'])
   x = await run(withKey(), { state: st({ filled: ['context', 'spec'], plan: { research: '' } }), plan: lead({ research: 'none', decided: ['research'] }) })
   assert.deepEqual(x.stages, ['plan', 'implement'])
@@ -825,7 +831,7 @@ test('6.1 trivial modes (none, build, manual) deliver by the implementer with th
 
 test('6.2 each tested mode takes the tested path; the implementer supplies no evidence; a runner pass is delivered by the controller', async () => {
   for (const m of ALL_RECIPES) {
-    const { r, calls, stages } = await run(withKey(), { state: st({ plan: { test: [m] } }) })
+    const { r, calls, stages } = await run(withKey(), { state: st({ filled: ['spec'], plan: { test: [m] } }) })
     assert.equal(r.path, 'tested', m)
     assert.deepEqual(stages, ['explore', 'implement', 'write-tests', 'run-tests'], m)
     assert.ok(callOf(calls, 'implement').prompt.includes('EVIDENCE: no'), m)
@@ -925,7 +931,7 @@ test('7.9 a recorded <stage>-review means the controller reviewed it: the gate c
 const failThenPass = { 'run-tests': c => (c.n === 1 ? { ...FAIL } : { ...PASS }) }
 
 test('8.1 product-bug: the implementer fixes (no delivery, no test commands), the runner re-runs and delivers', async () => {
-  const { r, calls, stages } = await run(withKey(), { state: tested, ...failThenPass })
+  const { r, calls, stages } = await run(withKey(), { state: () => testedE(), ...failThenPass })
   assert.deepEqual(stages, ['explore', 'implement', 'write-tests', 'run-tests', 'classify', 'implement', 'run-tests'])
   const fix = calls[5]
   assert.ok(fix.prompt.includes('FIX ROUND 1'))
@@ -1049,7 +1055,7 @@ function assertDeliverCommands(cmds, label) {
 
 test('10.1 delivered: full shape, stage deliver, deliver controller commands, commits and followups accumulated', async () => {
   const { r } = await run(withKey(), {
-    state: tested,
+    state: () => testedE(),
     implement: ok({ buildGate: gate(), commits: ['i1'], followups: ['F1'], branch: '' }),
     'write-tests': ok({ compileGate: gate(), files: ['a'], commits: ['t1'] }),
     'run-tests': { ...PASS },
@@ -1086,11 +1092,14 @@ test('10.3 escalate outcome shape: stage escalated, escalation and reason presen
 })
 
 test('10.4 every call carries its role type, model, effort, a schema and a label ending in the key', async () => {
-  const { calls } = await run(withKey({ preset: 'full' }), {
-    preflight: () => pre(bare({ filled: ['requirements'] })),
-    plan: lead({ research: 'needed', spec: 'full', test: ['unit'], decided: ['research', 'spec', 'test'], wroteAcceptance: true }),
+  const r1 = await run(withKey({ preset: 'full' }), {
+    preflight: () => pre(bare({ filled: ['requirements'], plan: { research: 'needed', spec: 'full', test: [] } })),
+    plan: lead({ research: 'needed', spec: 'full', test: ['unit'], decided: ['test'], wroteAcceptance: true }),
     ...failThenPass,
   })
+  // spec slot empty, plan.spec decided brief: the lead writes the brief spec in a call labelled spec
+  const r2 = await run(withKey({ preset: 'full' }), { state: () => st({ filled: ['context'], plan: { spec: 'brief' } }) })
+  const calls = [...r1.calls, ...r2.calls]
   const want = {
     preflight: ['loop-thinker', 'haiku', 'low'],
     plan: ['loop-thinker', 'sonnet', 'medium'],
@@ -1106,7 +1115,8 @@ test('10.4 every call carries its role type, model, effort, a schema and a label
   }
   const seen = new Set()
   for (const c of calls) {
-    const [type, model, effort] = want[c.stage]
+    // a brief spec is written by the lead (sonnet, medium); a full spec by the spec-writer
+    const [type, model, effort] = c.stage === 'spec' && r2.calls.includes(c) ? ['loop-thinker', 'sonnet', 'medium'] : want[c.stage]
     assert.equal(c.opts.agentType, `anthill-claude:${type}`, c.stage)
     assert.equal(c.opts.model, model, c.stage)
     assert.equal(c.opts.effort, effort, c.stage)
@@ -1353,7 +1363,8 @@ const SWITCHERS = ['implement', 'write-tests', 'run-tests']
 
 test('13.1 placement valid shapes are accepted: omitted, null, current, branch with a name', async () => {
   for (const placement of [undefined, null, { mode: 'current' }, { mode: 'branch', name: 'task-loop-ANT-11' }]) {
-    const { r } = await run(withKey(placement === undefined ? {} : { placement }))
+    const start = placement && placement.mode ? { mode: placement.mode, branch: placement.mode === 'branch' ? placement.name : '', ok: true } : {}
+    const { r } = await run(withKey(placement === undefined ? {} : { placement }), { state: () => st({ placement: start }) })
     assert.equal(r.outcome, 'delivered', JSON.stringify(placement))
   }
 })
@@ -1432,7 +1443,7 @@ test('13.8 return value reports placement mode, branch and path from the start s
 })
 
 test('13.9 worktree prompts carry the placement facts and the --root form; controller-facing values stay relative', async () => {
-  const { calls, r } = await run(withKey({ placement: W }), { state: wtState({ plan: { test: ['unit'] } }), 'run-tests': [{ ...FAIL }, { ...PASS }] })
+  const { calls, r } = await run(withKey({ placement: W }), { state: wtState({ filled: ['spec'], plan: { test: ['unit'] } }), 'run-tests': [{ ...FAIL }, { ...PASS }] })
   const seen = new Set(calls.map(c => c.stage))
   for (const s of ['explore', 'implement', 'write-tests', 'run-tests', 'classify']) assert.ok(seen.has(s), s)
   for (const c of calls) {
@@ -1489,7 +1500,7 @@ const PARTIAL = (remaining, extra = {}) => ({ ...ok({ buildGate: gate(), commits
 const implCalls = calls => calls.filter(c => c.stage === 'implement')
 
 test('14.1 every role contract tells the role to read instructions.md when its slot is filled', async () => {
-  const fixing = await run(withKey(), { state: tested, ...failThenPass })
+  const fixing = await run(withKey(), { state: () => testedE(), ...failThenPass })
   const planned = await run(withKey(), { state: st({ plan: { research: '' } }), plan: lead({ decided: ['research'] }) })
   const seen = new Set()
   for (const c of [...fixing.calls, ...planned.calls]) {
@@ -1509,7 +1520,7 @@ test('14.2 the implementer schema accepts misrouted and partial; brokenTests and
 
 test('14.3 misrouted in a fix round counts as a fix round and goes to the test-writer with the fix', async () => {
   const { r, calls, stages } = await run(withKey(), {
-    state: tested,
+    state: () => testedE(),
     implement: [IMPL_OK, MIS('MISROUTE-REASON fixture must change')],
     classify: { cause: 'product-bug', rationale: 'why', instructions: 'LEAD-INSTRUCTIONS edit the fixture' },
     'run-tests': [{ ...FAIL }, { ...PASS }],
@@ -1552,7 +1563,7 @@ test('14.6 build gate exit != 0 with empty brokenTests blocks naming the gate; n
 })
 
 test('14.7 gate fails with brokenTests: the test-writer runs next with a BROKEN TESTS line naming the files', async () => {
-  const { r, calls, stages } = await run(withKey(), { state: tested, implement: IMPL_GATE_FAIL({ brokenTests: ['tests/a.spec.mjs', 'tests/b.spec.mjs'] }) })
+  const { r, calls, stages } = await run(withKey(), { state: () => testedE(), implement: IMPL_GATE_FAIL({ brokenTests: ['tests/a.spec.mjs', 'tests/b.spec.mjs'] }) })
   assert.deepEqual(stages.slice(0, 3), ['explore', 'implement', 'write-tests'])
   const tw = callOf(calls, 'write-tests')
   assert.match(tw.prompt, /BROKEN TESTS/)
@@ -1562,7 +1573,7 @@ test('14.7 gate fails with brokenTests: the test-writer runs next with a BROKEN 
 
 test('14.8 fix round: broken tests after the implementer run an extra test-writer call before the runner', async () => {
   const { r, stages } = await run(withKey(), {
-    state: tested,
+    state: () => testedE(),
     implement: [IMPL_OK, IMPL_GATE_FAIL({ brokenTests: ['tests/fix-broken.spec.mjs'] })],
     'run-tests': [{ ...FAIL }, { ...PASS }],
   })
