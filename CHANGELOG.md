@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- task-loop (ANT-28): every role reads `instructions.md` when filled; the classifier honours a controller routing there for a listed test (evidence rules and `environment` win) and the Arrange rule makes a test whose own setup prevents the behaviour a `test-bug`. The implementer may return `misrouted` in a fix round when the fix is a test edit: the reroute counts as a fix round and goes to the test-writer; elsewhere it blocks. A test-runner `Result: error` blocks as environment without a classify call.
 - task-loop: the implementer, test-writer and test-runner contracts name no branch; they read "Branch and commit policy" in the project's bindings and follow it verbatim. A role that switched to a work branch checks the base branch it started on back out before returning (also on blocked/escalate); `branch` reports where the commits landed.
 
 ## 0.10.0

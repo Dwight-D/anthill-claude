@@ -198,7 +198,7 @@ inside the loop; the controller may fill any attachable slot before launch.
 
 | Slot | File | Producer | Consumers | Attachable |
 |---|---|---|---|---|
-| `instructions` | `instructions.md` | controller (`delegate` skill) | lead, spec-writer | yes |
+| `instructions` | `instructions.md` | controller (`delegate` skill) | every role | yes |
 | `requirements` | `requirements.md` | controller (interactive planning) | spec-writer, reviewer | yes |
 | `research` | `research.md` | researcher | spec-writer, reviewer, controller | yes |
 | `context` | `context.md` | explorer | spec-writer, lead, implementer | yes |
@@ -396,6 +396,7 @@ the item's Acceptance names no check.
   `specDepth: 'brief', models: { implementer: 'opus' }` (brief spec, opus
   implementer).
 
+
 - **F-TL-L03** Arguments are resolved as: preset defaults (§3.2), then each
   explicitly given field overrides. An unknown preset, field value or a
   missing key ends the run at once with `outcome: blocked`,
@@ -511,12 +512,33 @@ its reviser on `revise` is the lead.
   lead's instructions, rewrites `api.md`; `test-bug` → the test writer runs
   with the report, rewrites `tests.md`; then the runner runs again,
   rewrites `test-report.md` and, on `Result: pass`, delivers.
+- **F-TL-F07** Classification precedence, highest first: (1) the evidence
+  rules (F-TL-F01, F-TL-F06: an unlisted failing test is outside the run, a
+  failing acceptance check is never `test-bug`, a run that could not
+  execute is `environment`); (2) controller routing: a line in
+  `instructions.md` naming the fixing role for a failure decides `test-bug`
+  (test-writer) or `product-bug` (implementer) for a failing test that
+  `tests.md` lists, never overrides `environment`, and a routing naming a
+  role rule 1 forbids makes the cause `unclear`; (3) the Arrange rule: a
+  failing test whose own setup (Arrange) prevents the behaviour under test
+  is a `test-bug`; (4) the `product-bug` / `test-bug` definitions. The
+  classifier reads `instructions.md` when its slot is filled.
+- **F-TL-F08** In a fix round the implementer returns `status: misrouted`
+  when the lead's instructions require creating, editing or deleting a test
+  file or fixture; it changes nothing and returns `reason` (the test and why
+  the fix belongs to the test-writer), `buildGate {command:'', exitCode:0}`,
+  `commits: []`, `delivery {ran:false, exitCode:0}` and `branch` (the
+  branch checked out). The reroute counts as a fix round: `fixRounds`
+  increments and the test-writer runs with the misrouted reason and the
+  lead's instructions, then the runner.
 - **F-TL-F03** At most 2 fix rounds per launch. A third failing report ends
   the run with `outcome: escalate`, carrying the last report and both
   classifications.
 - **F-TL-F04** `environment` ends the run with `outcome: blocked`, with a
   `block` command carrying the lead's reason in `controllerCommands`. `unclear` ends it with
-  `outcome: escalate`.
+  `outcome: escalate`. A test-runner report with `Result: error` (the run
+  could not execute) is `environment` by definition: the run ends
+  `outcome: blocked` without a classify call.
 - **F-TL-F05** The fix rounds' implementer never receives test commands; it
   receives the failing test names and assertion excerpts as observations to
   fix against the spec.
@@ -534,6 +556,11 @@ its reviser on `revise` is the lead.
   cannot proceed (missing input, build gate cannot pass, territory conflict).
   An agent that returns `null` (died) is a hard stop with reason
   `<stage> agent died`.
+- **F-TL-H05** A `misrouted` return outside a fix round (the first
+  implement stage, the deliver-only stage, the trivial-path implement) ends
+  the run with `outcome: blocked`, `reason: "<stage>: misrouted outside a
+  fix round"`; its commits, branch, followups and acceptance checks are not
+  recorded.
 - **F-TL-H02** A stage agent returns `status: escalate` with an escalation
   body when it meets a decision beyond its authority (an open design choice,
   a contradiction between item and spec).
@@ -650,7 +677,7 @@ const REVIEW = { type: 'object', required: ['verdict', 'findings', 'summary'],
     escalation: ESCALATION } }
 
 const IMPLEMENT = { type: 'object', required: ['status', 'reason', 'summary', 'buildGate', 'commits', 'delivery'],
-  properties: { status: { enum: ['done', 'blocked', 'escalate'] }, reason: STR, summary: STR,
+  properties: { status: { enum: ['done', 'blocked', 'escalate', 'misrouted'] }, reason: STR, summary: STR,
     buildGate: GATE, commits: { type: 'array', items: STR }, escalation: ESCALATION,
     delivery: DELIVERY, followups: { type: 'array', items: STR },
     acceptanceChecks: { type: 'array', items: CHECK } } }   // present when delivering
@@ -1138,6 +1165,7 @@ forbidden step (F-TL-F05: the implementer receives no test command).
     except `work`, `show`, `stage` and those your contract names; `block`,
     `close`, `release` and `approve` are never yours — a hard stop is a
     `blocked` return, and the controller records it.
+  - Read `instructions.md` when its slot is filled.
   - Never contact the user, never spawn agents, never launch workflows.
   - Return only the structured result. `blocked` with a reason when you
     cannot proceed; `escalate` with the full escalation body (question,

@@ -631,7 +631,9 @@ test('F-TL-D06 implementer on the tested path runs no acceptance check with DELI
 
 test('F-TL-D06 classify prompt: a failing acceptance check is never a test-bug', async () => {
   const { calls } = await run(withKey(), { plan: tested, ...failThenPass })
-  assert.ok(calls.find(c => c.stage === 'classify').prompt.includes('A failing acceptance check is never a test-bug'))
+  const p = calls.find(c => c.stage === 'classify').prompt
+  assert.match(p, /never goes to the test-writer/)
+  assert.match(p, /failing acceptance check[^.]*product-bug, environment or unclear/)
 })
 
 test('F-TL-D06 trivial pass: evidence.acceptance carries the implementer checks; 3 agents', async () => {
@@ -937,7 +939,7 @@ test('ANT-27: return-to-base rule covers blocked/escalate and states no switch w
   const { calls } = await run(withKey(), { plan: tested })
   for (const s of ['implement', 'write-tests', 'run-tests']) {
     const p = calls.find(c => c.stage === s).prompt
-    assert.match(p, /blocked or escalate/, s)
+    assert.match(p, /blocked(,| or) (or )?escalate/, s)
     assert.match(p, /commits on the base branch, do not switch/, s)
   }
 })
@@ -951,4 +953,110 @@ test('ANT-27: spec doc states the return-to-base rule and the changelog has an e
   assert.match(DOC, /check(s)?\s+the\s+recorded\s+base\s+branch\s+back/)
   assert.match(DOC, /no\s+switch|do(es)?\s+not\s+switch/i)
   assert.match(CHANGELOG, /Unreleased[\s\S]*?base branch/)
+})
+
+// ---------------------------------------------------------------- ANT-28: instructions.md, misrouted, CLASSIFY routing, runner error
+
+const MIS = reason => ({ status: 'misrouted', reason, summary: '', buildGate: { command: '', exitCode: 0 }, commits: [], delivery: { ran: false, exitCode: 0 }, branch: 'task-loop-ANT-11' })
+const blockCmd = reason => [['anthill', 'backlog', 'block', KEY, reason]]
+const IMPL_OK = ok({ buildGate: gate(), commits: ['i1'], branch: 'task-loop-ANT-11', ...NOT_DELIVERING })
+
+test('ANT-28: startAt is not an arg: it is ignored, absent from the plan prompt, and the run is the normal one', async () => {
+  const plain = await run(withKey())
+  const withIt = await run(withKey({ startAt: 'implement' }))
+  assert.deepEqual(withIt.stages, plain.stages)
+  assert.equal(withIt.r.outcome, plain.r.outcome)
+  assert.doesNotMatch(withIt.calls[0].prompt, /startAt/)
+  assert.doesNotMatch(plain.calls[0].prompt, /startAt/)
+})
+
+test('ANT-28: startAt is gone from the workflow source and the spec doc', () => {
+  assert.doesNotMatch(SRC, /startAt/)
+  assert.doesNotMatch(readFileSync(new URL('../docs/specs/spec-task-loop.md', import.meta.url), 'utf8'), /startAt/)
+})
+
+test('ANT-28: every role contract tells the role to read instructions.md when its slot is filled', async () => {
+  const seen = new Set()
+  const fixing = await run(withKey(), {
+    plan: tested, ...failThenPass,
+    classify: { cause: 'product-bug', rationale: 'why', instructions: 'fix it' },
+  })
+  const full = await run(withKey({ preset: 'full' }), { plan: () => plan({ needsResearch: true, testModes: ['unit'] }) })
+  const all = [...fixing.calls, ...full.calls]
+  for (const c of all) {
+    seen.add(c.stage)
+    assert.ok(c.prompt.includes(FRAME), c.stage)
+    assert.match(c.prompt, /Read instructions\.md when (its slot is|filled)/, c.stage)
+  }
+  for (const st of ['plan', 'explore', 'implement', 'write-tests', 'run-tests', 'classify']) assert.ok(seen.has(st), st)
+})
+
+test('ANT-28: CLASSIFY contract states controller routing, one precedence sentence and the Arrange rule', async () => {
+  const { calls } = await run(withKey(), { plan: tested, ...failThenPass })
+  const p = calls.find(c => c.stage === 'classify').prompt
+  assert.match(p, /instructions\.md/)
+  assert.match(p, /Arrange/)
+  assert.match(p, /test-bug/)
+  assert.match(p, /never goes to the test-writer/)
+  assert.match(p, /failing acceptance check[^.]*product-bug, environment or unclear/)
+  assert.match(p, /tests\.md does not list/)
+  assert.match(p, /evidence rules/i)
+  assert.match(p, /controller/i)
+  assert.match(p, /cause definitions/i)
+  assert.ok(p.search(/evidence rules/i) < p.search(/controller'?s? routing|controller routing/i), 'evidence rules come before controller routing')
+  assert.ok(p.search(/controller'?s? routing|controller routing/i) < p.search(/cause definitions/i), 'controller routing comes before cause definitions')
+})
+
+test('ANT-28: implementer contract states the misrouted return; the schema enum accepts misrouted', async () => {
+  const { calls } = await run(withKey())
+  const c = calls.find(x => x.stage === 'implement')
+  assert.match(c.prompt, /misrouted/)
+  for (const st of ['done', 'blocked', 'escalate', 'misrouted']) assert.ok(c.opts.schema.properties.status.enum.includes(st), st)
+})
+
+test('ANT-28: misrouted in a fix round counts as a fix round and goes to the test-writer with the fix', async () => {
+  const { r, calls, stages } = await run(withKey(), {
+    plan: tested,
+    implement: [IMPL_OK, MIS('MISROUTE-REASON fixture must change')],
+    classify: { cause: 'product-bug', rationale: 'why', instructions: 'LEAD-INSTRUCTIONS edit the fixture' },
+    'run-tests': [{ ...FAIL, ...NOT_DELIVERING }, { ...PASS, ...DELIVERED }],
+  })
+  assert.deepEqual(stages, ['plan', 'explore', 'implement', 'write-tests', 'run-tests', 'classify', 'implement', 'write-tests', 'run-tests'])
+  const tw = calls.filter(c => c.stage === 'write-tests')[1]
+  assert.ok(tw.prompt.includes('MISROUTE-REASON fixture must change'))
+  assert.ok(tw.prompt.includes('LEAD-INSTRUCTIONS edit the fixture'))
+  assert.equal(r.fixRounds, 2)
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('ANT-28: after a misrouted reroute the fix-round cap is reached: the next failing report escalates', async () => {
+  const { r, stages } = await run(withKey(), {
+    plan: tested,
+    implement: [IMPL_OK, MIS('R')],
+    'run-tests': { ...FAIL, ...NOT_DELIVERING },
+  })
+  assert.equal(r.outcome, 'escalate')
+  assert.equal(r.stage, 'escalated')
+  assert.equal(r.fixRounds, 2)
+  assert.equal(stages.filter(s => s === 'classify').length, 1)
+  assert.equal(stages.filter(s => s === 'write-tests').length, 2)
+})
+
+test('ANT-28: misrouted outside a fix round is a blocked stop', async () => {
+  for (const plan_ of [undefined, tested]) {
+    const x = await run(withKey(), { ...(plan_ ? { plan: plan_ } : {}), implement: MIS('R') })
+    assert.equal(x.r.outcome, 'blocked')
+    assert.equal(x.r.reason, 'implement: misrouted outside a fix round')
+    assert.deepEqual(x.r.controllerCommands, blockCmd(x.r.reason))
+    assert.equal(x.r.heldClaim, true)
+  }
+})
+
+test('ANT-28: a runner Result: error blocks as environment without a classify call', async () => {
+  const { r, stages } = await run(withKey(), { plan: tested, 'run-tests': { result: 'error', summary: 'could not start', runs: [] } })
+  assert.equal(r.outcome, 'blocked')
+  assert.equal(r.reason, 'run-tests environment: the test run could not execute (Result: error)')
+  assert.ok(!stages.includes('classify'))
+  assert.equal(r.fixRounds, 0)
+  assert.deepEqual(r.controllerCommands, blockCmd(r.reason))
 })
