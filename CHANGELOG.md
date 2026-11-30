@@ -4,7 +4,7 @@
 
 - task-loop (ANT-36): runner evidence is per-return. `acceptanceChecks` is required on the test-runner return, and every runner return replaces `out.evidence.acceptance` (and `tests`), so no check from an earlier fix round survives.
 - task-loop (ANT-28): every role reads `instructions.md` when filled; the classifier honours a controller routing there for a listed test (evidence rules and `environment` win) and the Arrange rule makes a test whose own setup prevents the behaviour a `test-bug`. The implementer may return `misrouted` in a fix round when the fix is a test edit: the reroute counts as a fix round and goes to the test-writer; elsewhere it blocks. A test-runner `Result: error` blocks as environment without a classify call.
-- task-loop: the implementer, test-writer and test-runner contracts name no branch; they read "Branch and commit policy" in the project's bindings and follow it verbatim. A role that switched to a work branch checks the base branch it started on back out before returning (also on blocked/escalate); `branch` reports where the commits landed.
+- task-loop (ANT-35): placement is a controller-prepared launch argument `placement` (`{mode:'current'}` default, or `{mode:'branch', name}`; unknown mode, missing name and `worktree` block as bad args). Plan resolves the expected branch (`placement mismatch` blocks when the checkout is elsewhere) and passes it to the implementer, test-writer and test-runner as `EXPECTED BRANCH`; those roles verify it before committing/running and never create, check out or switch a branch. The base-branch record and switch-back rule is removed; the return value reports `placement`.
 
 ## 0.10.0
 
