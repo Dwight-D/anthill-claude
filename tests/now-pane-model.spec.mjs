@@ -151,3 +151,55 @@ test('body sections and log lines', () => {
   assert.equal(d.summary, 'from body')
   assert.deepEqual(d.log, [])
 })
+
+// ANT-47: the NEEDS REVIEW section from `list --review --json`.
+const reviewItem = (id, status, reason, file, extra = {}) => ({
+  id, title: `${id} title`, status, 'claimed-by': 'w', workstream: 'dev',
+  'claimed-at': '2026-11-17T14:00:00Z', 'review-reason': reason, 'review-file': file, ...extra,
+})
+const REVIEW = [
+  reviewItem('ANT-67', 'validation', 'validation', '.anthill/backlog/work/ANT-67/evidence.md'),
+  reviewItem('ANT-70', 'in-progress', 'research-review', '.anthill/backlog/work/ANT-70/research.md'),
+  reviewItem('ANT-71', 'in-progress', 'spec-review', '.anthill/backlog/work/ANT-71/spec.md'),
+  reviewItem('ANT-72', 'escalated', 'escalated', '.anthill/escalations/ANT-72.md'),
+  reviewItem('ANT-3', 'blocked', 'blocked', '.anthill/backlog/work/ANT-3/blocked.md'),
+]
+
+test('review items become rows, one per reason, with reason and file', () => {
+  const now = buildNow({ active: [], all: [], sessions: [], review: REVIEW }, NOW, 1)
+  assert.deepEqual(now.review.map(r => r.key), ['ANT-67', 'ANT-70', 'ANT-71', 'ANT-72', 'ANT-3'])
+  assert.deepEqual(now.review.map(r => r.reviewReason), ['validation', 'research-review', 'spec-review', 'escalated', 'blocked'])
+  assert.equal(now.review[1].reviewFile, '.anthill/backlog/work/ANT-70/research.md')
+  assert.equal(now.review[4].status, 'blocked')
+})
+
+test('review items leave ACTIVE and VALIDATION', () => {
+  const now = buildNow({
+    active: parseList(fx('list-active.3.json')), all: parseList(fx('list-all.json')), sessions: parseList(fx('session-list.3.json')),
+    review: [reviewItem('ANT-67', 'validation', 'validation', 'e.md'), reviewItem('ANT-5', 'in-progress', 'spec-review', 's.md')],
+  }, NOW, 1)
+  assert.deepEqual(now.rows.map(r => r.key), ['ANT-66'])
+  assert.deepEqual(now.validation.map(r => r.key), [])
+  assert.deepEqual(now.review.map(r => r.key), ['ANT-67', 'ANT-5'])
+  assert.equal(findRow(now, 'ANT-67')?.reviewReason, 'validation')
+  assert.equal(findRow(now, 'ANT-66')?.key, 'ANT-66')
+})
+
+test('an empty review list is present and empty', () => {
+  const now = buildNow({ active: [], all: [], sessions: [], review: [] }, NOW, 1)
+  assert.deepEqual(now.review, [])
+})
+
+test('without review data the sections are as before', () => {
+  const input = {
+    active: parseList(fx('list-active.3.json')), all: parseList(fx('list-all.json')), sessions: parseList(fx('session-list.3.json')),
+  }
+  for (const review of [undefined, null]) {
+    const now = buildNow({ ...input, review }, NOW, 1)
+    assert.equal(now.review, undefined)
+    assert.deepEqual(now.rows.map(r => r.key), ['ANT-5', 'ANT-66'])
+    assert.deepEqual(now.validation.map(r => r.key), ['ANT-67'])
+  }
+  assert.equal(toRow({ id: 'X-1' }, [], NOW).reviewReason, '')
+  assert.equal(toRow({ id: 'X-1' }, [], NOW).reviewFile, '')
+})

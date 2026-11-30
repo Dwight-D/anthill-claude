@@ -59,6 +59,8 @@ type Flags = {
   opens: { title?: string; focus?: true }[]
   /** Every `ui.close` id, in order. */
   closes: string[]
+  /** `list --review --json` answer; null = the CLI predates `--review` (exit 1). */
+  review: Record<string, unknown>[] | null
 }
 
 /**
@@ -67,7 +69,7 @@ type Flags = {
  * flags steer it afterwards.
  */
 const engine = (on: Parameters<TestBody>[1]): Flags => {
-  const flags: Flags = { calls: [], failing: false, paneOpen: false, installed: true, opens: [], closes: [] }
+  const flags: Flags = { calls: [], failing: false, paneOpen: false, installed: true, opens: [], closes: [], review: null }
   mock.clock(on, { now: Date.parse('2026-11-17T14:46:23Z') })
   mock.store(on)
   on('fs.exists', (_, e) => ({ value: flags.installed && e.path.endsWith('workstreams.md') }))
@@ -78,6 +80,7 @@ const engine = (on: Parameters<TestBody>[1]): Flags => {
     const a = argv.join(' ')
     if (flags.failing) return { value: { exitCode: 2, stdout: '', stderr: 'boom', isStdoutTruncated: false, isStderrTruncated: false } }
     if (a === 'anthill backlog list --active --json') return ok(JSON.stringify(ACTIVE))
+    if (a === 'anthill backlog list --review --json' && flags.review) return ok(JSON.stringify(flags.review))
     if (a === 'anthill backlog list --json') return ok(JSON.stringify(ALL))
     if (a === 'anthill session list --json') return ok(JSON.stringify(SESSIONS))
     if (a === 'anthill backlog show ANT-5 --json') return ok(JSON.stringify(SHOW))
@@ -361,5 +364,70 @@ test('/ant help lists the keys; pane rows carry 1-9 hotkeys', async ($, on) => {
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Button', key: 'open:ANT-5' }))?.props.hotkey).toBe('1')
+  await ui.unmount()
+})
+
+const REVIEW = [
+  item('ANT-67', 'validation', { 'claimed-by': 'cli-w2', 'review-reason': 'validation', 'review-file': 'work/ANT-67/evidence.md' }),
+  item('ANT-3', 'blocked', { 'review-reason': 'blocked', 'review-file': 'work/ANT-3/blocked.md' }),
+]
+
+test('NEEDS REVIEW: rows with reason and file, count in the heading, review items leave ACTIVE/VALIDATION, no bare BLOCKED', async ($, on) => {
+  const flags = engine(on)
+  flags.review = REVIEW
+  await start($)
+  expect(flags.calls.some(c => c.join(' ') === 'anthill backlog list --review --json')).toBe(true)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /NEEDS REVIEW/ }))?.text).toBe('NEEDS REVIEW (2)')
+  expect((await ui.find({ type: 'Text', text: /ACTIVE/ }))?.text).toBe('ACTIVE (2)')
+  expect(await ui.find({ type: 'Text', text: /VALIDATION/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /BLOCKED \(/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'open:ANT-67' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'open:ANT-3' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /work\/ANT-3\/blocked\.md/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^blocked$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('NEEDS REVIEW: an empty list shows a zero heading', async ($, on) => {
+  const flags = engine(on)
+  flags.review = []
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /NEEDS REVIEW/ }))?.text).toBe('NEEDS REVIEW (0)')
+  expect((await ui.find({ type: 'Text', text: /VALIDATION/ }))?.text).toBe('VALIDATION (1)')
+  await ui.unmount()
+})
+
+test('NEEDS REVIEW: an old CLI (list --review fails) renders ACTIVE, VALIDATION and the BLOCKED count', async ($, on) => {
+  engine(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /NEEDS REVIEW/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: /VALIDATION/ }))?.text).toBe('VALIDATION (1)')
+  expect((await ui.find({ type: 'Text', text: /BLOCKED/ }))?.text).toBe('BLOCKED (1)')
+  await ui.unmount()
+})
+
+test('NEEDS REVIEW: output that is not a JSON array counts as absent', async ($, on) => {
+  const flags = engine(on)
+  flags.review = {} as unknown as Record<string, unknown>[]
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /NEEDS REVIEW/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: /BLOCKED/ }))?.text).toBe('BLOCKED (1)')
+  await ui.unmount()
+})
+
+test('NEEDS REVIEW rows follow ACTIVE and VALIDATION in the hotkey numbering', async ($, on) => {
+  const flags = engine(on)
+  flags.review = REVIEW
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Button', key: 'open:ANT-5' }))?.props.hotkey).toBe('1')
+  expect((await ui.find({ type: 'Button', key: 'open:ANT-66' }))?.props.hotkey).toBe('2')
+  expect((await ui.find({ type: 'Button', key: 'open:ANT-67' }))?.props.hotkey).toBe('3')
+  expect((await ui.find({ type: 'Button', key: 'open:ANT-3' }))?.props.hotkey).toBe('4')
   await ui.unmount()
 })
