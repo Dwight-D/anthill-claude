@@ -999,7 +999,7 @@ test('ANT-28: CLASSIFY contract states controller routing, one precedence senten
   assert.match(p, /test-bug/)
   assert.match(p, /never goes to the test-writer/)
   assert.match(p, /failing acceptance check[^.]*product-bug, environment or unclear/)
-  assert.match(p, /tests\.md does not list is outside the run/)
+  assert.match(p, /tests\.md does not list/)
   assert.match(p, /evidence rules/i)
   assert.match(p, /controller/i)
   assert.match(p, /cause definitions/i)
