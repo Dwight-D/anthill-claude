@@ -213,7 +213,7 @@ test('2.2 without args.state one preflight agent runs first, with the exact comm
   const { calls, r } = await run(withKey(), { preflight: () => pre(st()) })
   assert.equal(calls[0].stage, 'preflight')
   assert.equal(calls.filter(c => c.stage === 'preflight').length, 1)
-  assert.ok(calls[0].prompt.includes(`anthill backlog work ${KEY} --start --json`))
+  assert.ok(calls[0].prompt.includes(`anthill backlog work ${KEY} --start --placement current --json`))
   assert.equal(r.outcome, 'delivered')
   assert.equal(r.stagesRun[0], 'preflight')
 })
@@ -240,7 +240,8 @@ test('2.4 the script parses stdout with JSON.parse and takes item state from it 
 test('2.5 placement flags are built from args.placement (F-IP-P03)', async () => {
   const cmd = async placement => (await run(withKey(placement ? { placement } : {}), { preflight: () => pre(st()) })).calls[0].prompt
   let p = await cmd(undefined)
-  assert.doesNotMatch(p, /--placement/)
+  assert.match(p, /--start --placement current --json/)
+  assert.doesNotMatch(p, /--checkout/)
   p = await cmd({ mode: 'current' })
   assert.match(p, /--placement current/)
   assert.doesNotMatch(p, /--checkout/)
@@ -262,6 +263,33 @@ test('2.6 a run whose until is research or spec passes no placement flag (F-IP-P
     const { calls } = await run(withKey({ until, placement: { mode: 'branch', name: 'b1', checkout: 'E:/r/code' } }), { preflight: () => pre(st({ filled: ['context'], plan: { research: 'needed', spec: 'full' } })) })
     assert.doesNotMatch(calls[0].prompt, /--placement|--branch|--checkout|--worktree/, until)
   }
+})
+
+test('2.21 an omitted or null placement on an implement-reaching run preflights with --placement current (ANT-49)', async () => {
+  for (const a of [withKey(), withKey({ placement: null })]) {
+    const { calls } = await run(a, { preflight: () => pre(st()) })
+    assert.ok(calls[0].prompt.includes(`anthill backlog work ${KEY} --start --placement current --json`))
+  }
+})
+
+test('2.22 placement { mode: current, checkout } preflights with --placement current --checkout (ANT-49)', async () => {
+  const { calls } = await run(withKey({ placement: { mode: 'current', checkout: 'E:/r/code' } }), { preflight: () => pre(st()) })
+  assert.match(calls[0].prompt, /--start --placement current --checkout '?E:\/r\/code'? --json/)
+})
+
+test('2.23 an omitted placement with until research or spec passes no placement flag (ANT-49)', async () => {
+  for (const until of ['research', 'spec']) {
+    const { calls } = await run(withKey({ until }), { preflight: () => pre(st({ filled: ['context'], plan: { research: 'needed', spec: 'full' } })) })
+    assert.doesNotMatch(calls[0].prompt, /--placement|--branch|--checkout|--worktree/, until)
+    assert.ok(calls[0].prompt.includes(`anthill backlog work ${KEY} --start --json`), until)
+  }
+})
+
+test('2.24 an omitted placement with start mode branch is not blocked by the mismatch rule (ANT-49)', async () => {
+  const { r, calls } = await run(withKey(), { preflight: () => pre(st({ placement: { mode: 'branch', branch: 'task-loop-ANT-11' } })) })
+  assert.match(calls[0].prompt, /--placement current/)
+  assert.notEqual(r.outcome, 'blocked')
+  assert.doesNotMatch(String(r.reason || ''), /placement mismatch/)
 })
 
 test('2.7 preflight agent died: blocked, heldClaim false, no controller command (F-IP-P04)', async () => {
