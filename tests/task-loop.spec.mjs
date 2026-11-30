@@ -611,7 +611,8 @@ test('F-TL-D06 contract text, tested: the run-tests prompt names Acceptance and 
 test('F-TL-D06 implementer on the tested path runs no acceptance check with EVIDENCE: no', async () => {
   const p = (await run(withKey(), { plan: tested })).calls.find(c => c.stage === 'implement').prompt
   assert.ok(p.includes('EVIDENCE: no'))
-  assert.ok(p.includes('With EVIDENCE: no, run no acceptance check.'))
+  assert.ok(p.includes('With EVIDENCE: no, run no acceptance check'))
+  assert.ok(p.includes('write no evidence.md'))
   assert.match(p, NO_TEST_RULE)
 })
 
