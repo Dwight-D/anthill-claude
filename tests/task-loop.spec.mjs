@@ -1256,7 +1256,7 @@ test('ANT-35: spec doc and changelog state placement; base-branch record text is
   assert.match(DOC, /EXPECTED BRANCH/)
   assert.match(DOC, /placement mismatch/)
   assert.doesNotMatch(DOC, /recorded\s+base\s+branch/)
-  assert.match(CHANGELOG, /Unreleased[\s\S]*?placement/)
+  assert.match(CHANGELOG, /## (?:Unreleased|\d+\.\d+\.\d+)[\s\S]*?placement/)
   assert.doesNotMatch(SRC, /base branch/)
 })
 
@@ -1453,8 +1453,8 @@ test('ANT-29: spec doc and changelog state the build gate, partial continuation 
   assert.match(DOC, /CONTINUATION/)
   assert.match(DOC, /incomplete: /)
   assert.ok(DOC.includes('## Wave <id>'))
-  assert.match(CHANGELOG, /Unreleased[\s\S]*?brokenTests/)
-  assert.match(CHANGELOG, /Unreleased[\s\S]*?partial/)
+  assert.match(CHANGELOG, /## (?:Unreleased|\d+\.\d+\.\d+)[\s\S]*?brokenTests/)
+  assert.match(CHANGELOG, /## (?:Unreleased|\d+\.\d+\.\d+)[\s\S]*?partial/)
 })
 
 // ---------------------------------------------------------------- ANT-38: worktree placement
@@ -1673,7 +1673,7 @@ test('ANT-38: spec doc and changelog state worktree placement', () => {
   assert.match(DOC, /F-TL-L10/)
   assert.match(DOC, /F-TL-L11/)
   assert.doesNotMatch(DOC, /not yet supported/)
-  assert.match(CHANGELOG, /Unreleased[\s\S]*?worktree/)
+  assert.match(CHANGELOG, /## (?:Unreleased|\d+\.\d+\.\d+)[\s\S]*?worktree/)
 })
 
 test('ANT-38: checkout is accepted for current and branch and trimmed', async () => {
