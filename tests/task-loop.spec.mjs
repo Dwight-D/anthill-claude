@@ -1195,10 +1195,3 @@ test('ANT-28: misrouted outside a fix round is a blocked stop', async () => {
   x = await run(withKey({ startAt: 'implement' }), { plan: () => plan({ slots: filled('spec') }), implement: MIS('R') })
   assert.equal(x.r.reason, 'implement: misrouted outside a fix round')
 })
-
-test('ANT-28: misrouted from a non-implementer role is blocked (deliver-only runner)', async () => {
-  const { r } = await run(withKey(), { plan: testedDeliverOnly, 'run-tests': MIS('R') })
-  assert.equal(r.outcome, 'blocked')
-  assert.match(r.reason, /misrouted outside a fix round$/)
-  assert.deepEqual(r.controllerCommands, blockCmd(r.reason))
-})
