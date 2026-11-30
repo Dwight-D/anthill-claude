@@ -1,5 +1,5 @@
 {
-  "description": "Links the Claude Code session (and its transcript) to the backlog item an anthill backlog claim/deliver/close/block/release command names, via anthill session link; plus the hooks module (register.tsx: timestamps, language sanitization, session correlation).",
+  "description": "Links the Claude Code session (and its transcript) to the backlog item an anthill backlog claim/deliver/close/block/release command names, via anthill session link, and records who filed an item after anthill backlog new, via anthill backlog reporter; plus the hooks module (register.tsx: timestamps, language sanitization, session correlation).",
   "hooks": {
     "PostToolUse": [
       {
@@ -38,6 +38,12 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session-link.mjs\" || true",
             "if": "Bash(anthill backlog release *)",
             "async": true,
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session-link.mjs\" || true",
+            "if": "Bash(anthill backlog new *)",
             "timeout": 15
           }
         ]
@@ -78,6 +84,12 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session-link.mjs\" || true",
             "if": "PowerShell(anthill backlog release *)",
             "async": true,
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session-link.mjs\" || true",
+            "if": "PowerShell(anthill backlog new *)",
             "timeout": 15
           }
         ]

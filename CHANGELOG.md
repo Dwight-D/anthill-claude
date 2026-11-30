@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.0
+
+- session hook: after `anthill backlog new` without `--reporter`, the PostToolUse hook runs `anthill backlog reporter <key>` for each key the command printed, so the item records who filed it: `worker` for a subagent or in-process teammate, the session's marked role (`anthill session role supervisor`) or `user` for the main loop. The hook sets `ANTHILL_TIER` (`subagent` when the payload has an `agent_id`, else `main`) and `CLAUDE_CODE_SESSION_ID` on every CLI command it runs. Needs an `anthill` CLI with `backlog reporter`; an older CLI logs one line to `~/.claude/anthill-session-hook.log` and nothing else changes.
+- session hook: `anthill session link` is called without `--role`; the CLI resolves the role from `ANTHILL_TIER`. The role no longer derives from `CLAUDE_CODE_CHILD_SESSION`, which is set in every hook command and labelled every main-session record `worker`.
+
 ## 0.11.0
 
 - task-loop (ANT-38): worktree placement. `placement: { mode: 'worktree', name, path }` (absolute `path`, no `'`) is a third mode; a bad shape blocks as bad args with no agent. The plan verifies that `path` is a linked worktree on branch `name`, resolves the installation root and the main checkout (plan returns `root` and `repo`), and blocks with `placement mismatch: …` otherwise. Every later prompt carries `PLACEMENT` (all modes) and, in worktree mode, `ROOT`, `REPO`, `CHECKOUT` and `BRANCH`, names the work directory as an absolute path under `ROOT` and writes `anthill --root '<ROOT>' …`; roles run code commands inside `CHECKOUT` and confirm the branch with `git -C '<CHECKOUT>' branch --show-current`. A `Path-bound:` entry in bindings on the build gate, test compile gate or a needed recipe blocks worktree placement at plan. Runs with `until` research or spec ignore placement. The loop never creates or removes a worktree; the return value reports `placement: { mode, branch, path }`.

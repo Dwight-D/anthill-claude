@@ -23,7 +23,7 @@ function sandbox({ withShim, shimExit = 0 }) {
     const shim = join(bin, 'shim.mjs')
     writeFileSync(shim, [
       `import { writeFileSync } from 'node:fs'`,
-      `writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }))`,
+      `writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), tier: process.env.ANTHILL_TIER, session: process.env.CLAUDE_CODE_SESSION_ID }))`,
       `process.exit(${shimExit})`,
     ].join('\n'))
     if (process.platform === 'win32') {
@@ -44,8 +44,9 @@ function sandbox({ withShim, shimExit = 0 }) {
 
 const transcript = dir => join(dir, 'projects', 'E--proj', `${SESSION}.jsonl`)
 
-function payload(dir, command, stdout = '') {
+function payload(dir, command, stdout = '', extra = {}) {
   return JSON.stringify({
+    ...extra,
     session_id: SESSION,
     transcript_path: transcript(dir),
     cwd: dir,
@@ -72,20 +73,48 @@ test('claim --next runs session link with the exact argv', () => {
     '--verb', 'claim',
     '--transcript', transcript(s.dir),
     '--cwd', s.dir,
-    '--role', 'supervisor',
   ])
+  assert.equal(got.tier, 'main')
+  assert.equal(got.session, SESSION)
   assert.equal(got.cwd.toLowerCase(), s.dir.toLowerCase())
   assert.equal(existsSync(s.log), false)
 })
 
-test('a child session links as worker, with --handle from --by', () => {
+test('a subagent call links with tier subagent, --agent and --handle from --by', () => {
   const s = sandbox({ withShim: true })
-  s.env.CLAUDE_CODE_CHILD_SESSION = '1'
-  const r = run(s.env, payload(s.dir, 'anthill backlog deliver cli-foo --evidence "green; see log" --by w1'))
+  s.env.CLAUDE_CODE_CHILD_SESSION = '1' // set in every hook command; never a tier signal
+  const r = run(s.env, payload(s.dir, 'anthill backlog deliver cli-foo --evidence "green; see log" --by w1', '', { agent_id: 'a1b2' }))
   assert.equal(r.status, 0)
-  const { argv } = JSON.parse(readFileSync(s.out, 'utf8'))
-  assert.deepEqual(argv.slice(0, 10), ['session', 'link', '--session', SESSION, '--handle', 'w1', '--item', 'cli-foo', '--verb', 'deliver'])
-  assert.deepEqual(argv.slice(-2), ['--role', 'worker'])
+  const { argv, tier } = JSON.parse(readFileSync(s.out, 'utf8'))
+  assert.deepEqual(argv.slice(0, 12), ['session', 'link', '--session', SESSION, '--agent', 'a1b2', '--handle', 'w1', '--item', 'cli-foo', '--verb', 'deliver'])
+  assert.equal(argv.includes('--role'), false)
+  assert.equal(tier, 'subagent')
+})
+
+test('backlog new re-resolves the reporter with the tier of the call', () => {
+  for (const [extra, tier] of [[{}, 'main'], [{ agent_id: 'a1b2' }, 'subagent']]) {
+    const s = sandbox({ withShim: true })
+    s.env.CLAUDE_CODE_CHILD_SESSION = '1'
+    const r = run(s.env, payload(s.dir, 'anthill backlog new --title "T" --value "v" --description "d"', 'ANT-42\n', extra))
+    assert.equal(r.status, 0)
+    assert.equal(r.stdout + r.stderr, '')
+    const got = JSON.parse(readFileSync(s.out, 'utf8'))
+    assert.deepEqual(got.argv, ['backlog', 'reporter', 'ANT-42'])
+    assert.equal(got.tier, tier)
+    assert.equal(got.session, SESSION)
+  }
+})
+
+test('backlog new with --reporter, or one that failed, runs nothing', () => {
+  const s = sandbox({ withShim: true })
+  for (const [command, stdout] of [
+    ['anthill backlog new --title "T" --value "v" --description "d" --reporter user', 'ANT-42\n'],
+    ['anthill backlog new --title "T" --value "v"', 'error: a description is required\n'],
+    ['anthill backlog new --help', 'Submit an intake item\n'],
+  ]) {
+    assert.equal(run(s.env, payload(s.dir, command, stdout)).status, 0)
+  }
+  assert.equal(existsSync(s.out), false)
 })
 
 test('missing anthill exits 0 silently and logs', () => {

@@ -189,3 +189,37 @@ export function linkArgs(parsed, ctx) {
   if (ctx.role) args.push('--role', ctx.role)
   return args
 }
+
+const KEY = /^[A-Z]{2,5}-\d+$/
+
+/**
+ * The keys of the items a command line created with `anthill backlog new`,
+ * read from the command's output: a bare key line (the CLI's answer), a
+ * `created <key>` line (its note), or a JSON view's `"id"`. Empty when the
+ * line holds no `backlog new`, when any `new` on it passes `--reporter` (an
+ * explicit reporter is never re-resolved) or `--help`, or when the output
+ * names no key (the filing failed).
+ * @param {string} command the shell command (Bash or PowerShell)
+ * @param {string} [stdout] the command's output
+ * @returns {string[]}
+ */
+export function createdKeys(command, stdout) {
+  if (typeof command !== 'string' || typeof stdout !== 'string') return []
+  let news = 0
+  for (let words of tokenize(command)) {
+    if (words[0] === '&') words = words.slice(1)
+    if (!isAnthill(words[0] ?? '') || words[1] !== 'backlog' || words[2] !== 'new') continue
+    const flags = words.slice(3).map(w => (w.includes('=') ? w.slice(0, w.indexOf('=')) : w))
+    if (flags.some(f => f === '--reporter' || f === '--help' || f === '-h')) return []
+    news++
+  }
+  if (!news) return []
+  const keys = new Set()
+  for (const line of stdout.split(/\r?\n/).map(l => l.trim())) {
+    const created = /^created\s+(\S+)$/.exec(line)
+    if (created && KEY.test(created[1])) keys.add(created[1])
+    else if (KEY.test(line)) keys.add(line)
+  }
+  for (const m of stdout.matchAll(/"id"\s*:\s*"([A-Z]{2,5}-\d+)"/g)) keys.add(m[1])
+  return [...keys]
+}

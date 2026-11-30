@@ -82,8 +82,10 @@ Two mechanisms, one writer (`anthill session link`):
 
 | Mechanism | Where | What it links |
 | --- | --- | --- |
-| Classic PostToolUse command hook | `hooks/hooks.json` → `hooks/scripts/session-link.mjs` (Node, no dependencies) | `--session <session_id> --item <id> --verb <verb> --transcript <transcript_path> --cwd <cwd> --role <role>`, plus `--agent <agent_id>` when the payload carries one (a subagent's call) and `--handle <h>` from `--by <h>`. Role is `worker` when `CLAUDE_CODE_CHILD_SESSION` is set or the call came from a subagent, else `supervisor`. Works in every mode, including `claude -p`. |
+| Classic PostToolUse command hook | `hooks/hooks.json` → `hooks/scripts/session-link.mjs` (Node, no dependencies) | `--session <session_id> --item <id> --verb <verb> --transcript <transcript_path> --cwd <cwd>`, plus `--agent <agent_id>` when the payload carries one (a subagent's or in-process teammate's call) and `--handle <h>` from `--by <h>`. No `--role`: the hook runs the CLI with `ANTHILL_TIER` set (`subagent` when the payload has an `agent_id`, else `main`) and the CLI resolves the role. Works in every mode, including `claude -p`. |
 | Mod `tool.call` handler | `hooks/features/session-correlation.tsx` | For a call made inside a subagent (`e.agentId` set): the `(session, agent)` record with `--agent`, `--handle` from `--by`, `--cwd`, `--role worker`, via `$.process.run`. |
+
+The same hook records who filed an item. After an `anthill backlog new` that passed no `--reporter`, it runs `anthill backlog reporter <key>` for each key the command printed, with the same `ANTHILL_TIER`: the item's reporter becomes `worker` for a subagent's filing, and for the main loop the role the session marked with `anthill session role supervisor`, else `user`. A filing that printed no key (it failed) runs nothing.
 
 `claim --next` takes its id from the command's output (`claimed <id>` or the id on the first line, or the `--json` view's `id`). A `claim` whose output does not name the id is a failed claim and links nothing. Commands that only mention the verbs (a commit message, `echo`) and `--help` are ignored.
 

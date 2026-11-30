@@ -102,3 +102,17 @@ test('refreshVerb: any backlog verb that changes the Now pane, no id needed', ()
   assert.equal(refreshVerb('git commit -m "anthill backlog claim"'), null)
   assert.equal(refreshVerb(undefined), null)
 })
+
+test('createdKeys reads the keys backlog new printed', async () => {
+  const { createdKeys } = await import('../hooks/scripts/parse-anthill-command.mjs')
+  const cmd = 'anthill backlog new --title "A; b" --value v --description-file - <<EOF'
+  assert.deepEqual(createdKeys(cmd, 'ANT-7\n'), ['ANT-7'])
+  assert.deepEqual(createdKeys(cmd, 'created ANT-7\nANT-7\n'), ['ANT-7'])
+  assert.deepEqual(createdKeys('anthill --json backlog new --title t --value v', '{\n  "id": "ANT-9"\n}'), [])
+  assert.deepEqual(createdKeys('anthill backlog new --json --title t --value v', '{\n  "id": "ANT-9"\n}'), ['ANT-9'])
+  assert.deepEqual(createdKeys('anthill backlog new --title a --value v; anthill backlog new --title b --value v', 'ANT-1\nANT-2\n'), ['ANT-1', 'ANT-2'])
+  assert.deepEqual(createdKeys('anthill backlog new --title t --value v --reporter=user', 'ANT-7\n'), [])
+  assert.deepEqual(createdKeys('anthill backlog new --title t --value v', 'error: nope\n'), [])
+  assert.deepEqual(createdKeys('anthill backlog list', 'ANT-7\n'), [])
+  assert.deepEqual(createdKeys('anthill backlog new --help', 'ANT-7\n'), [])
+})
