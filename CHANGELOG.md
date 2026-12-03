@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
 
 - task-loop (ANT-40): every line of an item's `## Acceptance` gets one acceptance entry, in order, with status `passed`, `failed` or `pending` (the `CHECK` shape changes: `passed` boolean becomes `status`, plus `line`, `owner`, `reason`, `cases`). Lines tagged `[controller]` or `[user]`, and untagged lines no role can check, are recorded `pending`: they never enter the fix loop or classify, and the run delivers with the evidence line counting passed and pending entries by owner and the untagged pending line numbers. Delivery blocks when the entries do not cover every line of the start state's `acceptanceLines` (needs a CLI with ANT-53; an older CLI skips the coverage check).
 
