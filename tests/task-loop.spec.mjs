@@ -25,7 +25,7 @@ const ALL_RECIPES = ['unit', 'http', 'unity-play', 'ui-flow']
 const PLACE0 = { mode: '', ok: true, reason: '', branch: '', checkout: '', repo: '' }
 
 // o: filled (slot names), report (none|pass|fail|error|unknown), plan {research,spec,test}, acceptance, stage,
-//    claimed, before, problems, root, placement {...}, recipes, exists, pathBound
+//    acceptanceLines (copied only when given), claimed, before, problems, root, placement {...}, recipes, exists, pathBound
 function st(o = {}) {
   const slots = {}
   for (const k of SLOT_KEYS) slots[k] = { filled: false, kind: 'empty', path: '' }
@@ -40,6 +40,7 @@ function st(o = {}) {
     slots, problems: o.problems ?? [],
     plan: { research: 'none', spec: 'brief', test: ['build'], ...(o.plan || {}) },
     acceptance: o.acceptance ?? true,
+    ...(o.acceptanceLines !== undefined ? { acceptanceLines: o.acceptanceLines } : {}),
     start: {
       claimed: o.claimed ?? true, 'claimed-by-before': o.before ?? '',
       placement: { ...PLACE0, ...(o.placement || {}) },
@@ -1170,8 +1171,8 @@ test('10.6 stage agents name their stage in the prompt; the explorer gets a repo
 
 // ---------------------------------------------------------------- 11. acceptance checks (F-TL-D06)
 
-const CHECK_OK = { check: 'parse ok', command: 'CHECK-CMD', exitCode: 0, passed: true, tail: '' }
-const CHECK_BAD = { ...CHECK_OK, exitCode: 1, passed: false }
+const CHECK_OK = { line: 1, check: 'parse ok', status: 'passed', command: 'CHECK-CMD', exitCode: 0, tail: '' }
+const CHECK_BAD = { ...CHECK_OK, status: 'failed', exitCode: 1 }
 const NO_TEST_RULE = /run any test|test suite|test recipe/i
 
 test('11.1 trivial contract text: the implement prompt names Acceptance, the failure reason and "none named"', async () => {
@@ -1303,6 +1304,149 @@ test('11.16 RUN_TESTS schema requires acceptanceChecks', async () => {
   const schema = callOf((await run(withKey(), { state: tested })).calls, 'run-tests').opts.schema
   assert.ok(schema.required.includes('acceptanceChecks'))
   assert.equal(schema.properties.acceptanceChecks.type, 'array')
+})
+
+// ---- per-line acceptance entries (ANT-40): passed | failed | pending, tags, coverage
+
+const LINES3 = ['parse ok', '[user] play it by hand', 'docs mention it']
+const entry = (line, status, o = {}) => ({ line, check: `line ${line}`, status, ...(status === 'pending' ? {} : { command: 'CHECK-CMD', exitCode: status === 'passed' ? 0 : 1, tail: '' }), ...o })
+const evidenceArg = cmds => { const c = cmds.find(x => x.includes('--evidence')); return c[c.indexOf('--evidence') + 1] }
+const triv = ch => ({ implement: { ...ok({ buildGate: gate(), commits: ['i'], branch: '' }), acceptanceChecks: ch } })
+const withLines = (lines, mk = st) => () => mk({ acceptanceLines: lines })
+const PEND3 = [entry(1, 'passed'), entry(2, 'pending', { owner: 'user' }), entry(3, 'pending', { owner: 'controller', reason: 'outside repo' })]
+
+test('11.17 tested: only pending non-passed entries deliver, no classify; evidence line counts by owner and lists untagged lines', async () => {
+  const { r, stages } = await run(withKey(), { state: withLines(LINES3, tested), 'run-tests': { ...PASS, acceptanceChecks: PEND3 } })
+  assert.equal(r.outcome, 'delivered')
+  assert.ok(!stages.includes('classify'))
+  assert.ok(evidenceArg(r.controllerCommands).includes('tests pass, acceptance 1 passed, 2 pending (controller: 1, user: 1), untagged pending lines: 3'))
+})
+
+test('11.18 trivial: passed and pending entries deliver; the line has a pending part only when pending exists', async () => {
+  const a = await run(withKey(), { state: withLines(LINES3), ...triv(PEND3) })
+  assert.equal(a.r.outcome, 'delivered')
+  assert.ok(evidenceArg(a.r.controllerCommands).includes('build exit 0, acceptance 1 passed, 2 pending'))
+  const b = await run(withKey(), { state: withLines(['a']), ...triv([entry(1, 'passed')]) })
+  const line = evidenceArg(b.r.controllerCommands)
+  assert.ok(line.includes('build exit 0, acceptance 1 passed'))
+  assert.ok(!line.includes('pending'))
+})
+
+test('11.19 tested: a failed entry enters the fix loop', async () => {
+  const { r, stages } = await run(withKey(), { state: withLines(['a', 'b'], tested), 'run-tests': c => (c.n === 1 ? { ...PASS, acceptanceChecks: [entry(1, 'passed'), entry(2, 'failed')] } : { ...PASS, acceptanceChecks: [entry(1, 'passed'), entry(2, 'passed')] }) })
+  assert.deepEqual(stages.slice(-4), ['run-tests', 'classify', 'implement', 'run-tests'])
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('11.20 trivial: done with a failed entry is blocked with no deliver command', async () => {
+  const { r } = await run(withKey(), { state: withLines(['a', 'b']), ...triv([entry(1, 'passed'), entry(2, 'failed', { check: 'second' })]) })
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /^acceptance check failed: second: CHECK-CMD \(exit 1\)/)
+  assert.ok(!r.controllerCommands.some(isDeliverCmd))
+})
+
+test('11.21 pending never triggers classify: on-pass and from-report', async () => {
+  const ch = [entry(1, 'passed'), entry(2, 'pending', { owner: 'user' }), entry(3, 'pending', { owner: 'controller', reason: 'x' })]
+  for (const mk of [tested, deliverOnly]) {
+    const { r, stages } = await run(withKey(), { state: withLines(LINES3, mk), 'run-tests': { ...PASS, acceptanceChecks: ch } })
+    assert.equal(r.outcome, 'delivered')
+    assert.ok(!stages.includes('classify'))
+  }
+})
+
+test('11.22 a tagged line returned failed counts pending: delivered, no classify', async () => {
+  const lines = ['[controller] check elsewhere', 'b']
+  const ch = [entry(1, 'failed', { owner: 'controller' }), entry(2, 'passed')]
+  const t = await run(withKey(), { state: withLines(lines, tested), 'run-tests': { ...PASS, acceptanceChecks: ch } })
+  assert.equal(t.r.outcome, 'delivered')
+  assert.ok(!t.stages.includes('classify'))
+  assert.ok(evidenceArg(t.r.controllerCommands).includes('1 pending (controller: 1)'))
+  const v = await run(withKey(), { state: withLines(lines), ...triv(ch) })
+  assert.equal(v.r.outcome, 'delivered')
+})
+
+test('11.23 coverage: entries missing a line block, naming it, on trivial, tested and from-report paths', async () => {
+  const lines = ['a', 'b', 'c', 'd']
+  const ch = [entry(1, 'passed'), entry(2, 'passed'), entry(4, 'passed')]
+  const runs = [
+    await run(withKey(), { state: withLines(lines), ...triv(ch) }),
+    await run(withKey(), { state: withLines(lines, tested), 'run-tests': { ...PASS, acceptanceChecks: ch } }),
+    await run(withKey(), { state: withLines(lines, deliverOnly), 'run-tests': { ...PASS, acceptanceChecks: ch } }),
+  ]
+  for (const { r } of runs) {
+    assert.equal(r.outcome, 'blocked')
+    assert.match(r.reason, /acceptance lines without an entry: 3$/)
+    assert.ok(!r.controllerCommands.some(isDeliverCmd))
+  }
+})
+
+test('11.24 no acceptanceLines in the start state: fewer entries than lines still deliver', async () => {
+  const { r } = await run(withKey(), triv([entry(1, 'passed')]))
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('11.25 lead wrote the Acceptance this run: coverage is skipped', async () => {
+  const { r } = await run(withKey(), { preflight: () => pre(bare({ acceptanceLines: [] })), plan: lead({ decided: ['research', 'spec', 'test'], wroteAcceptance: true, wroteBriefSpec: true }), ...triv([entry(1, 'passed')]) })
+  assert.equal(r.outcome, 'delivered')
+})
+
+test('11.26 a bad acceptanceLines shape is a preflight block with no claim held', async () => {
+  for (const bad of ['x', [1]]) {
+    const { r, calls } = await run(withKey(), { state: st({ acceptanceLines: bad }) })
+    assert.equal(r.outcome, 'blocked')
+    assert.equal(r.reason, 'preflight: start state has bad acceptanceLines')
+    assert.equal(r.heldClaim, false)
+    assert.equal(calls.length, 0)
+  }
+})
+
+test('11.27 prompts carry the numbered ACCEPTANCE LINES; without lines they say not given; EVIDENCE: no carries neither', async () => {
+  const withL = await run(withKey(), { state: withLines(LINES3, tested) })
+  const rt = callOf(withL.calls, 'run-tests').prompt
+  assert.ok(rt.includes('ACCEPTANCE LINES (3;'))
+  assert.ok(rt.includes('1. parse ok'))
+  const noEv = callOf(withL.calls, 'implement').prompt
+  assert.ok(noEv.includes('EVIDENCE: no'))
+  assert.ok(!noEv.includes('ACCEPTANCE LINES'))
+  const triv1 = callOf((await run(withKey(), { state: withLines(LINES3) })).calls, 'implement').prompt
+  assert.ok(triv1.includes('ACCEPTANCE LINES (3;'))
+  assert.ok(triv1.includes('2. [user] play it by hand'))
+  const none = await run(withKey(), { state: tested })
+  assert.ok(callOf(none.calls, 'run-tests').prompt.includes('ACCEPTANCE LINES: not given'))
+  assert.ok(callOf((await run(withKey())).calls, 'implement').prompt.includes('ACCEPTANCE LINES: not given'))
+})
+
+test('11.28 contracts: one entry per line, tags pending and not run, untagged un-checkable pending with reason, cases, classify', async () => {
+  const impl = callOf((await run(withKey())).calls, 'implement').prompt
+  const runner = callOf((await run(withKey(), { state: tested })).calls, 'run-tests').prompt
+  for (const p of [impl, runner]) {
+    assert.match(p, /one entry per Acceptance line/)
+    assert.ok(p.includes('[controller]') && p.includes('[user]'))
+    assert.match(p, /pending/)
+    assert.match(p, /owner controller|owner `controller`/)
+    assert.match(p, /reason/)
+    assert.match(p, /do not run it|not run/i)
+  }
+  assert.match(runner, /cases/)
+  const cls = callOf((await run(withKey(), { state: tested, ...failThenPass })).calls, 'classify').prompt
+  assert.match(cls, /pending[^.]*never a cause/)
+})
+
+test('11.29 CHECK schema: line, check, status required; status enum; no passed property', async () => {
+  const schema = callOf((await run(withKey(), { state: tested })).calls, 'run-tests').opts.schema
+  const chk = schema.properties.acceptanceChecks.items
+  for (const k of ['line', 'check', 'status']) assert.ok(chk.required.includes(k), k)
+  assert.deepEqual([...chk.properties.status.enum].sort(), ['failed', 'passed', 'pending'])
+  assert.equal(chk.properties.passed, undefined)
+})
+
+test('11.30 docs: F-TL-D06 names pending, tags and acceptanceLines; the changelog has an (ANT-40) entry under Unreleased', () => {
+  const i = DOC.indexOf('**F-TL-D06**')
+  assert.ok(i >= 0)
+  const sec = DOC.slice(i, i + 3500)
+  for (const w of ['pending', '[controller]', '[user]', 'acceptanceLines']) assert.ok(sec.includes(w), w)
+  const un = CHANGELOG.split(/\n(?=## )/).find(s => s.startsWith('## Unreleased'))
+  assert.ok(un && un.includes('(ANT-40)'))
 })
 
 // ---------------------------------------------------------------- 12. models and efforts overrides
