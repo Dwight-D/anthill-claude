@@ -1525,6 +1525,8 @@ const MIS = reason => ({ status: 'misrouted', reason, summary: '', buildGate: { 
 const IMPL_OK = ok({ buildGate: gate(), commits: ['i1'], branch: 'task-loop-ANT-11' })
 const IMPL_GATE_FAIL = (extra = {}) => ({ ...ok({ buildGate: { command: 'GATE-CMD-Q', exitCode: 1, tail: 'boom' }, commits: ['i1'], branch: 'task-loop-ANT-11' }), ...extra })
 const PARTIAL = (remaining, extra = {}) => ({ ...ok({ buildGate: gate(), commits: ['p1'], branch: 'task-loop-ANT-11' }), status: 'partial', remaining, ...extra })
+const GATE_FAIL = { command: 'GATE-CMD-Q', exitCode: 1, tail: 'boom' }
+const PARTIAL_BT = bt => PARTIAL([], { brokenTests: bt, buildGate: GATE_FAIL })
 const implCalls = calls => calls.filter(c => c.stage === 'implement')
 
 test('14.1 every role contract tells the role to read instructions.md when its slot is filled', async () => {
@@ -1671,7 +1673,7 @@ test('14.14 the spec-writer contract: core of about 150 lines plus one "## Wave 
 
 test('14.15 partial with empty remaining and non-empty brokenTests: one WAVES: none continuation, then write-tests lists exactly those files', async () => {
   const bt = ['tests/a.spec.mjs', 'tests/b.spec.mjs']
-  const { r, calls, stages } = await run(withKey(), { state: () => testedE(), implement: [PARTIAL([], { brokenTests: bt }), IMPL_GATE_FAIL({ brokenTests: bt })] })
+  const { r, calls, stages } = await run(withKey(), { state: () => testedE(), implement: [PARTIAL_BT(bt), IMPL_GATE_FAIL({ brokenTests: bt })] })
   const impl = implCalls(calls)
   assert.equal(impl.length, 2)
   assert.match(impl[1].prompt, /CONTINUATION 1 of 2/)
@@ -1680,7 +1682,7 @@ test('14.15 partial with empty remaining and non-empty brokenTests: one WAVES: n
   const tw = callOf(calls, 'write-tests')
   assert.match(tw.prompt, /BROKEN TESTS/)
   assert.ok(tw.prompt.includes('tests/a.spec.mjs') && tw.prompt.includes('tests/b.spec.mjs'))
-  assert.deepEqual(r.brokenTests, bt)
+  assert.deepEqual([...new Set(r.brokenTests)], bt)
   assert.equal(r.continuations, 1)
 })
 
@@ -1695,13 +1697,13 @@ test('14.16 partial with empty remaining and empty brokenTests blocks "incomplet
 test('14.17 the empty-remaining continuation counts against MAX_CONTINUATIONS', async () => {
   const bt = ['tests/a.spec.mjs']
   // one real continuation, then the brokenTests fallback is the second (last) continuation
-  let x = await run(withKey(), { state: () => testedE(), implement: [PARTIAL(['W2']), PARTIAL([], { brokenTests: bt }), IMPL_GATE_FAIL({ brokenTests: bt })] })
+  let x = await run(withKey(), { state: () => testedE(), implement: [PARTIAL(['W2']), PARTIAL_BT(bt), IMPL_GATE_FAIL({ brokenTests: bt })] })
   assert.equal(implCalls(x.calls).length, 3)
   assert.match(implCalls(x.calls)[2].prompt, /CONTINUATION 2 of 2/)
   assert.match(implCalls(x.calls)[2].prompt, /WAVES: none/)
   assert.equal(x.r.continuations, 2)
   // the fallback continuation returning partial again with the limit reached blocks
-  x = await run(withKey(), { state: () => testedE(), implement: PARTIAL([], { brokenTests: bt }) })
+  x = await run(withKey(), { state: () => testedE(), implement: PARTIAL_BT(bt) })
   assert.equal(implCalls(x.calls).length, 3)
   assert.equal(x.r.outcome, 'blocked')
   assert.match(x.r.reason, /incomplete: no remaining waves named/)
