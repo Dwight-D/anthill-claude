@@ -332,17 +332,19 @@ line the CLI parses (§5.4).
 
 Result: pass | fail | error
 ## Runs                  per recipe: command, exit code, passed / failed / skipped counts
-## Acceptance checks     per check: check, command, exit code, last lines; or "none named"
+## Acceptance checks     per Acceptance line, in order: line, status (passed | failed | pending), wording;
+                         passed or failed: command, exit code, cases, last lines;
+                         pending: owner, reason; or "none named"
 ## Failures              per failure: test name, assertion, relevant output excerpt;
-                         each failing acceptance check too (check wording, expected
+                         each failed acceptance entry too (check wording, expected
                          outcome vs exit code, output excerpt)
 ## Output                last 80 lines of raw output per run
 ```
 
 `error` means the run could not execute (missing resource, harness crash),
 as distinct from tests that ran and failed. A failing acceptance
-check (F-TL-D06) makes the Result `fail`; an acceptance check that could not
-execute makes it `error`.
+entry (F-TL-D06) makes the Result `fail`; an acceptance check that could not
+execute makes it `error`; a `pending` entry leaves the Result `pass`.
 
 **F-TL-W19 `evidence.md`** — written by the delivering agent (the
 test-runner on the tested path, the implementer on the trivial path), one
@@ -363,9 +365,10 @@ Path: trivial | tested
 ```
 
 `## Acceptance checks` is present on both paths. On the trivial path it is
-the implementer's own record of the checks it ran at delivery; on the tested
-path it is copied verbatim from `test-report.md`. It reads `none named` when
-the item's Acceptance names no check.
+the implementer's own record, one entry per Acceptance line (line, status,
+wording; command, exit code, last lines; or owner and reason for a pending line);
+on the tested path it is copied verbatim from `test-report.md`. It reads
+`none named` when the item's Acceptance has no line.
 
 ### 2.3 Attachment storage
 
@@ -577,7 +580,9 @@ this section states the loop's side of them.
   agent runs `anthill backlog work <KEY> --start [placement flags] --json` and
   returns `{ exitCode, stdout }`, which the script parses with `JSON.parse`
   (F-IP-P02, F-IP-P03). The script validates the start state's shape and the
-  rows of F-IP-P04 in order; a failure before the claim is held ends the run
+  rows of F-IP-P04 in order (the optional `acceptanceLines`, one string per
+  top-level list item of the item's `## Acceptance`, must be an array of
+  strings, else `start state has bad acceptanceLines`); a failure before the claim is held ends the run
   `blocked` with `heldClaim: false` and no controller command.
 - **F-TL-S01 explore** runs when the `context` slot is empty.
 - **F-TL-S02 plan** runs the lead when any of `research`, `spec`, `test` is
@@ -667,14 +672,14 @@ its reviser on `revise` is the lead.
   `product-bug` (the implementation contradicts the spec or acceptance),
   `test-bug` (a test contradicts the spec, `api.md` or acceptance),
   `environment` (the run could not execute: resource down, recipe broken),
-  `unclear`. A report with `Result: error` is never classified (F-TL-F04). A failing acceptance check is never `test-bug`.
+  `unclear`. A report with `Result: error` is never classified (F-TL-F04). A failing acceptance check is never `test-bug`; a `pending` acceptance entry is never a cause.
 - **F-TL-F02** `product-bug` → the implementer runs with the report and the
   lead's instructions, rewrites `api.md`; `test-bug` → the test writer runs
   with the report, rewrites `tests.md`; then the runner runs again,
   rewrites `test-report.md` and, on `Result: pass`, delivers.
 - **F-TL-F07** Classification precedence, highest first: (1) the evidence
   rules (F-TL-F01, F-TL-F06: an unlisted failing test is outside the run, a
-  failing acceptance check is never `test-bug`, a run that could not
+  failing acceptance check is never `test-bug`, a `pending` entry is never a cause, a run that could not
   execute is `environment`); (2) controller routing: a line in
   `instructions.md` naming the fixing role for a failure decides `test-bug`
   (test-writer) or `product-bug` (implementer) for a failing test that
@@ -778,14 +783,16 @@ its reviser on `revise` is the lead.
   (`EVIDENCE: yes|no`).
 - **F-TL-D02** Supplying evidence means: write `evidence.md` (F-TL-W19) by
   copying the stage files' evidence sections, and report the acceptance
-  checks in the structured return. The script validates the return (every
-  acceptance check passed; build gate exit 0 on the trivial path, `Result:
+  checks in the structured return. The script validates the return (no
+  acceptance entry failed, every Acceptance line has an entry; build gate exit 0 on the trivial path, `Result:
   pass` on the tested path) and appends two argvs to `controllerCommands`,
   with outcome `delivered`:
   `anthill backlog stage <KEY> deliver --by task-loop:<KEY>` and
-  `anthill backlog deliver <KEY> --by task-loop:<KEY> --evidence "<dir>/evidence.md: <one line: build exit or tests result, acceptance checks passed/total>" --evidence-file <dir>/evidence.md`.
-  The controller only executes them; the evidence is the agent's. A failing
-  check yields `blocked` and no deliver command.
+  `anthill backlog deliver <KEY> --by task-loop:<KEY> --evidence "<dir>/evidence.md: <one line: build exit or tests result, acceptance <n> passed[, <m> pending (controller: <a>, user: <b>)][, untagged pending lines: <n, ...>]>" --evidence-file <dir>/evidence.md`.
+  The controller only executes them; the evidence is the agent's. A `failed`
+  entry, or lines of the start state's `acceptanceLines` without an entry
+  (`acceptance lines without an entry: <n, ...>`), yields `blocked` and no
+  deliver command.
 - **F-TL-D03** On the tested path the implementer supplies no evidence, and
   the delivering evidence is the runner's: `evidence.md`'s `Test results`
   section is the runner's own `test-report.md` content (F-TL-I05).
@@ -799,24 +806,36 @@ its reviser on `revise` is the lead.
   acceptance checks and writes `evidence.md`; the test-runner (`MODE:
   from-report`) copies the acceptance checks from the passing
   `test-report.md` into `evidence.md`.
-- **F-TL-D06** Acceptance checks. An *acceptance check* is an executable check
-  that a line of the item's `## Acceptance` (`anthill backlog show <KEY>`)
-  names: a literal command, or a named check the evidence-supplying agent turns into
-  the command that performs it. A line that names no executable check yields
-  none. A check passes when it shows what its line asks for (exit code 0
-  unless the line names another outcome); a check that cannot execute does not
-  pass. The evidence-supplying agent runs every acceptance check and records each
-  (check wording, command, exit code, passed, last lines) in `## Acceptance
-  checks` of `evidence.md` and in `acceptanceChecks` of its return. On the
-  trivial path a check that fails or cannot run makes the implementer return
-  `blocked` with reason `acceptance check failed: <check>: <command> (exit
-  <code>)`; a check that is a test makes it return `blocked` (`acceptance
-  check is a test on the trivial path`). On the tested path the runner's
-  report is `Result: fail` (`error` when a check could not execute) and
-  enters the fix loop like a failing test. The implementer runs no acceptance
-  check with `EVIDENCE: no`. The script enforces both: `delivered` blocks on
-  any non-passing check, and `runTests` turns a `pass` carrying one into
-  `fail`.
+- **F-TL-D06** Acceptance checks. The evidence-supplying agent records one
+  entry per line of the item's `## Acceptance` (`anthill backlog show <KEY>`),
+  in order; `line` is the 1-based index in the start state's `acceptanceLines`.
+  Each entry has a status `passed`, `failed` or `pending`. A line starting
+  `[controller]` or `[user]` is not the loop's to check: the entry is `pending`,
+  owner = the tag, and the line is not run. Any other line: the agent runs the
+  check it names (a literal command, or a named check turned into the command
+  that performs it) and records `passed` or `failed` with command, exit code and
+  last lines; a check passes when it shows what its line asks for (exit code 0
+  unless the line names another outcome). An untagged line no command can
+  show, or one concerning files outside the run's repo, is `pending` with owner
+  `controller` and a `reason`. On the tested path a line covered by the test run
+  is recorded from the recipe run (command = the recipe command) and cites the
+  `tests.md` case numbers in `cases`. The entries go in `## Acceptance checks`
+  of `evidence.md` and in `acceptanceChecks` of the return. On the trivial path
+  a `failed` entry makes the implementer return `blocked` with reason
+  `acceptance check failed: <check>: <command> (exit <code>)`; a check that is a
+  test makes it return `blocked` (`acceptance check is a test on the trivial
+  path`). On the tested path the runner's report is `Result: fail` (`error` when
+  a check could not execute) and enters the fix loop like a failing test. The
+  implementer runs no acceptance check with `EVIDENCE: no`. The script
+  enforces: `failedCheck` is a `failed` entry (a line tagged `[controller]` or
+  `[user]` counts pending whatever the role returned); a `pending` entry never
+  enters the fix loop and never triggers classify; `delivered` blocks on a
+  `failed` entry, then on lines of `acceptanceLines` without an entry
+  (`acceptance lines without an entry: <n, ...>`), and `runTests` turns a `pass`
+  carrying a `failed` entry into `fail`. The coverage check is skipped when the
+  start state has no `acceptanceLines` or the lead drafted the Acceptance in
+  this run. The evidence line counts passed and pending entries by owner and
+  lists the numbers of untagged pending lines.
 
 ### 3.10 Structured return schemas
 
@@ -827,8 +846,13 @@ const STR = { type: 'string' }
 const BOOL = { type: 'boolean' }
 const GATE = { type: 'object', required: ['command', 'exitCode'],
   properties: { command: STR, exitCode: { type: 'integer' }, tail: STR } }
-const CHECK = { type: 'object', required: ['check', 'command', 'exitCode', 'passed'],
-  properties: { check: STR, command: STR, exitCode: { type: 'integer' }, passed: BOOL, tail: STR } }
+const CHECK = { type: 'object', required: ['line', 'check', 'status'],
+  properties: { line: { type: 'integer' }, check: STR,
+    status: { enum: ['passed', 'failed', 'pending'] },
+    owner: { enum: ['controller', 'user'] },      // pending only
+    reason: STR,                                   // pending: why the loop did not check it
+    command: STR, exitCode: { type: 'integer' }, tail: STR,
+    cases: { type: 'array', items: STR } } }       // tests.md case numbers covering the line
 // IMPLEMENT adds required `branch: STR` (the work branch the implementer confirmed)
 const ESCALATION = { type: 'object', required: ['question', 'context', 'options', 'recommendation'],
   properties: {
@@ -1226,7 +1250,9 @@ The lead runs no git command and no `anthill` verb beyond `stage`, `show`,
    `## Acceptance` call for, F-TL-T01).
 5. Acceptance (only when the prompt says it is missing): write 2–6
    observable, checkable outcomes derived from the description to
-   `<work dir>/acceptance-draft.md`.
+   `<work dir>/acceptance-draft.md`. A line no loop role can check starts with
+   `[user]` (a person's look, a manual playtest) or `[controller]` (a check the
+   controller runs, outside the run's repo or after delivery).
 6. Write the plan entry (at most 20 lines: `Approach:`, `Look at:`,
    `Validation:`, `Open questions:`) to `<work dir>/plan-entry.md`.
 7. Persist in one command: `anthill backlog plan <KEY> [--research …]
@@ -1479,13 +1505,15 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
   `evidence.md` with `Path: trivial`, the `## Build gate` and `## Commits`
   sections copied from `api.md`, and `## Acceptance checks`. Before writing
   `api.md` it runs the acceptance checks (F-TL-D06): reads the item's
-  `## Acceptance`, identifies every evidence command or check it names, runs
-  each, reports each in `acceptanceChecks`. A failing check is fixed and
-  re-run; one that still fails or cannot run returns `blocked` with reason
+  `## Acceptance` and records one entry per Acceptance line in order in
+  `acceptanceChecks`: `[controller]` / `[user]` lines `pending` (owner = the
+  tag, not run), other lines run and recorded `passed` or `failed`, an untagged
+  line it cannot check `pending` with owner `controller` and a reason. A failing
+  check is fixed and re-run; one that still fails or cannot run returns `blocked` with reason
   `acceptance check failed: …`, no `api.md`, no `evidence.md`. A check that is a
   test returns `blocked`. With `EVIDENCE: no`, run no acceptance check and write no `evidence.md`.
   `RESUME` (F-TL-D05): re-run the build gate and the acceptance checks (no
-  fixing), update `api.md`'s `## Build gate`, write `evidence.md`; no other
+  fixing; the same per-line entries), update `api.md`'s `## Build gate`, write `evidence.md`; no other
   change.
 - Allowed evidence: the build gate (command, exit code) and, with `EVIDENCE: yes`,
   the acceptance checks (command, exit code, last lines). Nothing else.
@@ -1521,8 +1549,11 @@ contract (`anthill-claude/skills/worker-explore/SKILL.md`), preloaded in the
   `.anthill/resources.md`; runs each recipe; releases the lease; runs the
   acceptance checks (F-TL-D06; a check whose command is a recipe run already
   recorded is taken from that run); writes `test-report.md` (F-TL-W18).
-  `Result: pass` only when every run and every acceptance check passed; a
-  failing acceptance check makes the Result fail.
+  `Result: pass` only when every run passed and no acceptance entry is failed;
+  a `pending` entry does not change the Result; a failing acceptance check
+  makes the Result fail. Acceptance entries follow the per-line record of
+  F-TL-D06; a line covered by the test run is recorded from the recipe run with
+  `cases` = the `tests.md` case numbers.
 - With its own `Result: pass`: writes `evidence.md` per F-TL-D02 —
   `evidence.md` with `Path: tested`, the `## Build gate` section of `api.md`,
   the `## Compile gate` section of `tests.md`, a `## Tests (test-writer,
