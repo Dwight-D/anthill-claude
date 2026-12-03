@@ -707,10 +707,18 @@ its reviser on `revise` is the lead.
   `api.md` and returns `status: partial` with `remaining: [wave ids]`. The
   script starts a fresh implementer whose prompt carries
   `CONTINUATION <n> of 2` and `WAVES: <remaining ids>`, at most 2
-  continuations per implement stage. A further partial return, or a partial
-  return with empty `remaining`, ends the run `outcome: blocked` with
-  reason `incomplete: <waves>`; the `api` slot stays empty. `followups`
-  carry out-of-scope finds only, never unfinished work.
+  continuations per implement stage. `partial` is for unfinished waves
+  only and always names them in `remaining`: an implementer that has
+  implemented every wave and whose gate fails only on files in
+  `brokenTests` returns `status: done` and writes `api.md`. When a
+  `partial` return nevertheless has empty `remaining` and non-empty
+  `brokenTests`, the script makes one continuation (counted against the 2)
+  whose prompt carries `WAVES: none`; that implementer writes `api.md` and
+  returns done, and the run reaches write-tests with exactly those files.
+  A further partial return, or a partial return with empty `remaining` and
+  empty `brokenTests`, ends the run `outcome: blocked` with reason
+  `incomplete: <waves>`; the `api` slot stays empty. `followups` carry
+  out-of-scope finds only, never unfinished work.
 - **F-TL-F03** At most 2 fix rounds per launch. A third failing report ends
   the run with `outcome: escalate`, carrying the last report and both
   classifications.
