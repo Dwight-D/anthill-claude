@@ -15,8 +15,13 @@ const STR = { type: 'string' }
 const BOOL = { type: 'boolean' }
 const GATE = { type: 'object', required: ['command', 'exitCode'],
   properties: { command: STR, exitCode: { type: 'integer' }, tail: STR } }
-const CHECK = { type: 'object', required: ['check', 'command', 'exitCode', 'passed'],
-  properties: { check: STR, command: STR, exitCode: { type: 'integer' }, passed: BOOL, tail: STR } }
+const CHECK = { type: 'object', required: ['line', 'check', 'status'],
+  properties: { line: { type: 'integer' }, check: STR,
+    status: { enum: ['passed', 'failed', 'pending'] },
+    owner: { enum: ['controller', 'user'] },
+    reason: STR,
+    command: STR, exitCode: { type: 'integer' }, tail: STR,
+    cases: { type: 'array', items: STR } } }
 const ESCALATION = { type: 'object', required: ['question', 'context', 'options', 'recommendation'],
   properties: {
     question: STR, context: STR, recommendation: STR,
@@ -188,6 +193,7 @@ function stateProblem(st) {
   const p = st.plan
   if (!obj(p) || typeof p.research !== 'string' || typeof p.spec !== 'string' || !Array.isArray(p.test)) return 'start state has no plan'
   if (typeof st.acceptance !== 'boolean') return 'start state has no acceptance'
+  if (st.acceptanceLines !== undefined && st.acceptanceLines !== null && !(Array.isArray(st.acceptanceLines) && st.acceptanceLines.every(s => typeof s === 'string'))) return 'start state has bad acceptanceLines'
   const s = st.start
   if (!obj(s) || typeof s.claimed !== 'boolean') return 'start state has no start.claimed'
   if (!obj(s.placement) || typeof s.placement.ok !== 'boolean') return 'start state has no start.placement'
@@ -208,6 +214,7 @@ const out = { outcome: null, key: KEY, preset: a.preset, stage: '', path: null, 
               models: Object.fromEntries(Object.entries(a.roles).map(([k, v]) => [k, v.model])) }
 const classifications = []
 let lastReport = null
+let acceptanceLines = null            // the start state's Acceptance lines; null = coverage skipped
 let expectedBranch = ''
 let place = null                     // worktree mode, after preflight: { root, repo, checkout, branch }
 const handle = () => `task-loop:${KEY}`
@@ -224,8 +231,34 @@ const STOP = Symbol('stop')
 const stop = (outcome, fields) => ({ [STOP]: true, outcome, ...fields })
 
 // F-TL-D06: the first acceptance check that did not pass, or undefined
-const failedCheck = r => ((r && Array.isArray(r.acceptanceChecks)) ? r.acceptanceChecks : []).find(c => c.passed !== true)
+const TAG = /^\[(controller|user)\]/
+const tagOf = c => { const t = (acceptanceLines && typeof acceptanceLines[c.line - 1] === 'string')
+  ? acceptanceLines[c.line - 1] : String(c.check || ''); const m = TAG.exec(t.trim()); return m ? m[1] : '' }
+// the status the script acts on: a tagged line is pending with the tag's owner whatever the role said
+const stateOf = c => { const tag = tagOf(c)
+  if (tag) return { status: 'pending', owner: tag, tagged: true }
+  if (c.status === 'passed') return { status: 'passed' }
+  if (c.status === 'pending') return { status: 'pending', owner: c.owner === 'user' ? 'user' : 'controller', tagged: false }
+  return { status: 'failed' } }
+const checksOf = r => (r && Array.isArray(r.acceptanceChecks)) ? r.acceptanceChecks : []
+const failedCheck = r => checksOf(r).find(c => stateOf(c).status === 'failed')
 const checkLine = c => `${c.check}: ${c.command} (exit ${c.exitCode})`
+const missingLines = r => { if (!acceptanceLines) return []
+  const have = new Set(checksOf(r).map(c => c.line))
+  return acceptanceLines.map((_, i) => i + 1).filter(n => !have.has(n)) }
+function acceptanceSummary(r) {
+  const s = checksOf(r).map(c => ({ c, ...stateOf(c) }))
+  const passed = s.filter(x => x.status === 'passed').length
+  const pend = s.filter(x => x.status === 'pending')
+  let t = `acceptance ${passed} passed`
+  if (pend.length) {
+    const by = ['controller', 'user'].map(o => [o, pend.filter(x => x.owner === o).length]).filter(([, n]) => n)
+    t += `, ${pend.length} pending (${by.map(([o, n]) => `${o}: ${n}`).join(', ')})`
+    const un = pend.filter(x => !x.tagged).map(x => x.c.line).sort((p, q) => p - q)
+    if (un.length) t += `, untagged pending lines: ${un.join(', ')}`
+  }
+  return t
+}
 function recordChecks(r, by) {
   if (r && Array.isArray(r.acceptanceChecks)) out.evidence.acceptance = { by, checks: r.acceptanceChecks }
 }
@@ -284,15 +317,16 @@ async function implementStage(c, evidence, phaseTitle, allowMisrouted = false) {
 function delivered(r, by) {
   const f = failedCheck(r)
   if (f) throw stop('blocked', { reason: `acceptance check failed: ${checkLine(f)}` })
-  const checks = (r && Array.isArray(r.acceptanceChecks)) ? r.acceptanceChecks : []
+  const miss = missingLines(r)
+  if (miss.length) throw stop('blocked', { reason: `acceptance lines without an entry: ${miss.join(', ')}` })
   let line
   if (by === 'implementer') {
     if (!r || !r.buildGate || r.buildGate.exitCode !== 0)
       throw stop('blocked', { reason: `deliver by ${by}: build gate did not exit 0` })
-    line = `build exit 0, acceptance checks ${checks.length}/${checks.length} passed`
+    line = `build exit 0, ${acceptanceSummary(r)}`
   } else {
     if (!r || r.result !== 'pass') throw stop('blocked', { reason: `deliver by ${by}: Result is not pass` })
-    line = `tests pass, acceptance checks ${checks.length}/${checks.length} passed`
+    line = `tests pass, ${acceptanceSummary(r)}`
   }
   const evidence = `${dir()}/evidence.md`
   out.controllerCommands.push(
@@ -358,6 +392,7 @@ try {
   const storedResult = !tr.filled ? 'none' : (tr.result === 'pass' || tr.result === 'fail') ? tr.result : 'error'   // unknown reads as error (F-IP-P05)
   const P = { research: st.plan.research, spec: st.plan.spec, test: [...st.plan.test] }
   let acceptance = st.acceptance
+  acceptanceLines = Array.isArray(st.acceptanceLines) ? [...st.acceptanceLines] : null
   const G = { ...a.gates }
   expectedBranch = sp.branch || ''
   out.branch = expectedBranch
@@ -392,7 +427,7 @@ try {
     for (const k of undecided)
       if (k === 'test' ? P.test.length === 0 : (P[k] === '' && !slots[k]))
         throw stop('blocked', { reason: `plan: ${k} still undecided` })
-    if (pr.wroteAcceptance) acceptance = true
+    if (pr.wroteAcceptance) { acceptance = true; acceptanceLines = null }
     if (pr.wroteBriefSpec && wantBrief) { slots.spec = true; ranSpec = true; specRole = 'lead' }
     out.plan = { ...P, decidedByRun: decided }
     // F-IP-L04: research the lead discovered is reviewed unless the launch named its own research gate
@@ -536,6 +571,12 @@ function facts(stage, extra, noStageCommand) {
   ].join('\n')
 }
 
+function acceptanceFacts() {
+  return acceptanceLines
+    ? [`ACCEPTANCE LINES (${acceptanceLines.length}; one entry per line, numbered as here):`, ...acceptanceLines.map((l, i) => `${i + 1}. ${l}`)]
+    : [`ACCEPTANCE LINES: not given; number the top-level list items of the item's ## Acceptance from 1.`]
+}
+
 function preflightPrompt() {
   const p = a.placement
   const q = v => `'${v}'`
@@ -585,6 +626,7 @@ function implementPrompt(c, evidence, waves) {
   const lines = [evidence === 'resume'
     ? `EVIDENCE: yes. RESUME: api.md was written by an earlier launch. Re-read the stage files, confirm the change is present, re-run the build gate and update api.md's Build gate section, run the acceptance checks, write evidence.md. Make no other change.`
     : `EVIDENCE: ${evidence ? 'yes' : 'no'}`]
+  if (evidence) lines.push(...acceptanceFacts())
   if (waves) lines.push(
     `CONTINUATION ${out.continuations} of ${MAX_CONTINUATIONS}: an earlier implementer returned partial. WAVES: ${waves.length ? waves.join(', ') : 'none'}. ${waves.length ? 'Implement only these waves; the others are committed.' : 'Every wave is committed: write api.md and return done.'}`)
   if (c) lines.push(
@@ -615,6 +657,7 @@ function runTestsPrompt(mode) {
   lines.push(mode === 'from-report'
     ? `From-report: read the passing ${wdir()}/test-report.md, write evidence.md. Run nothing.`
     : `Write evidence.md only when your own Result is pass.`)
+  lines.push(...acceptanceFacts())
   return facts('run-tests', lines)
 }
 
@@ -687,13 +730,13 @@ PLAN (your prompt's STAGE is plan). Your prompt names UNDECIDED (the plan fields
    - research: \`needed\` when a question that decides the design has no answer in the item, the slots or the code, and evidence can settle it. Signs: the item names alternatives without choosing; context.md shows no precedent for the change, or two viable approaches that touch different parts of the code; the item assumes something the code contradicts; the change depends on a library, API or protocol whose behaviour is not in the repo. Otherwise \`none\`. The questions go under \`Open questions:\` in the plan entry. A question only the user can decide (what the product should do) is not research: return status escalate with the full escalation body and write nothing.
    - spec: \`full\` when research is \`needed\` or present, or requirements.md is filled, or the change adds or alters a public interface or data shape, or spans more than three files or more than one wave; else \`brief\`. The design is known and small: brief; known and large: full; unknown: research, then full.
    - test: the modes the item's verify and ## Acceptance call for (none, build, manual, unit, http, unity-play, ui-flow; \`none\` only alone). With an empty verify: the tested mode whose recipe in bindings covers the code context.md shows under change; \`build\` when only a build check applies; \`none\` for prose and configuration with no build. A verify that names a test always yields a tested mode.
-5. Acceptance (only when ACCEPTANCE says missing): write 2 to 6 observable, checkable outcomes derived from the description to <work dir>/acceptance-draft.md.
-6. Write the plan entry to <work dir>/plan-entry.md, at most 20 lines, the four labelled lines \`Approach:\`, \`Look at:\`, \`Validation:\` (the test modes that apply and why; any acceptance line that needs a specific kind of check) and \`Open questions:\` (the questions the research stage answers when research is needed; otherwise \`none\`). Each may continue over following lines.
+5. Acceptance (only when ACCEPTANCE says missing): write 2 to 6 observable, checkable outcomes derived from the description to <work dir>/acceptance-draft.md. A line no loop role can check starts with \`[user]\` (a person's look, a manual playtest) or \`[controller]\` (a check the controller runs, outside the run's repo or after delivery).
+6. Write the plan entry to <work dir>/plan-entry.md, at most 20 lines, the four labelled lines \`Approach:\`, \`Look at:\`, \`Validation:\` (the test modes that apply and why; any acceptance line that needs a specific kind of check; with a verify naming \`manual\`, name the \`[user]\` lines) and \`Open questions:\` (the questions the research stage answers when research is needed; otherwise \`none\`). Each may continue over following lines.
 7. Persist in one command: \`anthill backlog plan <KEY> [--research none|needed] [--spec brief|full] [--test <mode>[,<mode>...]] --plan-file <work dir>/plan-entry.md [--acceptance-file <work dir>/acceptance-draft.md] --by task-loop:<KEY> --json\`, with a flag only for each field you decide. Never pass --force or --clear. Exit 5 (a field was decided meanwhile): read the item again with show and return the values it holds, with decided listing only the fields this call wrote.
 8. Brief spec (only when your prompt says it is part of this call, and only when your decisions make it apply: spec brief and research none, or the item's spec is brief and research is not needed): run \`anthill backlog stage <KEY> spec --by task-loop:<KEY>\` and write spec.md at depth brief (see SPEC below). Set wroteBriefSpec true; otherwise false.
 Return: status ok; research, spec, test = the item's values after the plan command (a decided field you did not touch keeps its value); decided = the fields this call wrote; wroteAcceptance; wroteBriefSpec. For blocked or escalate return the status and reason (and the escalation body), the other fields empty.
 SPEC (STAGE spec: the brief spec, in the plan call or as a separate call; a separate call also reads context.md): write spec.md from the item and instructions.md: first line \`# Spec — <KEY>\`, then \`Depth: brief\`, then the headings Goal, Design (approach hints, 1-10 lines), Files (each with one line of intent), Tests (the tests that cover the change and their mode, or "none (trivial path: <reason>)"), Acceptance, How to verify (build gate command; test recipe names from bindings). 10 to 30 lines in total. Name per change the implementation files, the tests and whether it is on the trivial path. Never give the implementer a "run these tests" done check.
-CLASSIFY (your prompt says TASK: classify): read test-report.md, spec.md, api.md, tests.md, instructions.md (when filled) and the test files tests.md names. Return the cause (product-bug: the implementation contradicts the spec or acceptance; test-bug: a test contradicts the spec, api.md or acceptance; environment: the run could not execute; unclear) and instructions for the fixing role, stated as what is wrong against the spec, not as code. Precedence: the evidence rules (a failing test that tests.md does not list, or a failing acceptance check, never goes to the test-writer; an unlisted test that also fails without the run's changes, or a run that could not execute, is environment, otherwise an unlisted test is product-bug and a failing acceptance check is product-bug, environment or unclear), then the controller's routing in instructions.md (a line naming the fixing role for a failing listed test decides test-bug for the test-writer or product-bug for the implementer, never overrides environment, and a routing rule 1 forbids makes the cause unclear), then the cause definitions above; a failing test whose own setup (Arrange) prevents the behaviour under test is a test-bug.
+CLASSIFY (your prompt says TASK: classify): read test-report.md, spec.md, api.md, tests.md, instructions.md (when filled) and the test files tests.md names. Return the cause (product-bug: the implementation contradicts the spec or acceptance; test-bug: a test contradicts the spec, api.md or acceptance; environment: the run could not execute; unclear) and instructions for the fixing role, stated as what is wrong against the spec, not as code. Precedence: the evidence rules (a failing test that tests.md does not list, or a failing acceptance check, never goes to the test-writer; an unlisted test that also fails without the run's changes, or a run that could not execute, is environment, otherwise an unlisted test is product-bug and a failing acceptance check is product-bug, environment or unclear), then the controller's routing in instructions.md (a line naming the fixing role for a failing listed test decides test-bug for the test-writer or product-bug for the implementer, never overrides environment, and a routing rule 1 forbids makes the cause unclear), then the cause definitions above; an acceptance entry with status pending is not a failure and never a cause; a failing test whose own setup (Arrange) prevents the behaviour under test is a test-bug.
 Allowed evidence: CLI output you relay.
 Must not: edit code or tests, write any file but plan-entry.md, acceptance-draft.md and a brief spec.md, pass --force or --clear, change a decided field, run builds or tests, deliver.`,
     researcher: `ROLE: researcher. You answer the item's open questions.
@@ -711,9 +754,9 @@ Read the gated file, the item, requirements.md and instructions.md. Check comple
 Must not: create, edit or delete any file.`,
     implementer: `ROLE: implementer. You make the change, and on the trivial path supply the evidence the controller delivers.
 Read context.md when filled and spec.md as follows: a brief spec whole; a full spec is a core (Goal, Design, Waves index, Acceptance, How to verify) plus one section per wave, so read the core, run \`grep -n '^#' spec.md\`, then read only the sections of the waves you implement (a prompt line \`WAVES: <ids>\` names them). (In a fix round, the lead's instructions and the failure observations in your prompt). Before the first change run \`git -C '<CHECKOUT>' branch --show-current\` (CHECKOUT is the prompt's CHECKOUT line, the item's repo checkout; without one, \`git branch --show-current\`): it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Then run \`git -C '<CHECKOUT>' log --oneline --grep '^<KEY>:'\` (without a CHECKOUT line, \`git log --oneline --grep '^<KEY>:'\`) and treat the commits it lists as work already done: read what they changed and implement only what the spec still lacks. Implement. Run the build gate from .anthill/task-loop/bindings.md until it passes. When the gate cannot pass because existing test files no longer compile under your change, do not edit them: return the gate as it exits and list those files in brokenTests (the test-writer repairs them); a failing gate with empty brokenTests blocks the run. With every wave implemented and the gate failing only on files in brokenTests, return status \`done\` and write api.md (its Build gate section shows the failing gate). When you cannot finish every wave in your turn, commit the finished waves, write no api.md and return status \`partial\` with remaining = the unfinished wave ids (\`partial\` only for unfinished waves, always named in remaining); a fresh implementer continues (at most 2 continuations). followups are for out-of-scope finds only, never for unfinished work. Commit path-scoped with the key in the message, per "Branch and commit policy" in .anthill/task-loop/bindings.md (commit conventions). Return in \`branch\` the branch you confirmed. In a fix round, when the lead's instructions require creating, editing or deleting a test file or fixture, make no change and return status \`misrouted\` with a reason naming the test and why the fix belongs to the test-writer; buildGate {command:'', exitCode:0}, commits [], branch = current branch; write no api.md. Write api.md last: \`# API — <KEY>\`, ## Summary (one paragraph), ## Interfaces (per public symbol, endpoint or command: exact signature, behaviour, errors), ## Edge cases, ## Files changed (paths, one line each), ## Commits (hashes, one per line), ## Build gate (command, exit code, last lines of output).
-EVIDENCE: yes (trivial path only): after the build gate passes and the commits, and before writing api.md, run the acceptance checks: read the item's ## Acceptance (\`anthill backlog show <KEY>\`), identify every evidence command or check it names (a named check without a literal command becomes the command that performs it), run each, and report each in acceptanceChecks (check = the acceptance wording, command, exitCode, passed, tail = last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). A failing check is fixed against the spec and re-run, like the build gate. A check that still fails or cannot run: return blocked with reason "acceptance check failed: <check>: <command> (exit <code>)", write no api.md and no evidence.md. A check that is a test suite, test recipe or test runner is not yours: return blocked with reason "acceptance check is a test on the trivial path: <check>". All checks pass, or none named: write api.md, then evidence.md with \`# Evidence — <KEY>\`, \`Path: trivial\`, then ## Build gate (implementer, api.md) and ## Commits, both copied verbatim from api.md, and ## Acceptance checks (one entry per check: check, command, exit code, last lines; or the line "none named"); add no other claim. Run no \`anthill backlog\` deliver or stage-deliver command: the controller delivers from your return.
+EVIDENCE: yes (trivial path only): after the build gate passes and the commits, and before writing api.md, run the acceptance checks: read the item's ## Acceptance (\`anthill backlog show <KEY>\`) and report in acceptanceChecks: record one entry per Acceptance line, in order: \`line\` = its number in your prompt's ACCEPTANCE LINES (without that list, the top-level list items of ## Acceptance numbered from 1; prose outside a list item is no line); \`check\` = the line's wording. A line starting \`[controller]\` or \`[user]\` is not yours: record status \`pending\`, owner = that tag, and do not run it. Any other line: run the check it names (a named check without a literal command becomes the command that performs it) and record status \`passed\` or \`failed\` with command, exitCode and tail (last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). An untagged line you cannot check (no command can show it, or it concerns files outside the run's repo): status \`pending\`, owner \`controller\`, reason = why. Never omit a line. A failing check is fixed against the spec and re-run, like the build gate. A check that still fails or cannot run: return blocked with reason "acceptance check failed: <check>: <command> (exit <code>)", write no api.md and no evidence.md. A check that is a test suite, test recipe or test runner is not yours: return blocked with reason "acceptance check is a test on the trivial path: <check>". No entry is failed, or no Acceptance line: write api.md, then evidence.md with \`# Evidence — <KEY>\`, \`Path: trivial\`, then ## Build gate (implementer, api.md) and ## Commits, both copied verbatim from api.md, and ## Acceptance checks (one entry per Acceptance line: line, status, wording; passed or failed: command, exit code, last lines; pending: owner, reason; or the line "none named"); add no other claim. Run no \`anthill backlog\` deliver or stage-deliver command: the controller delivers from your return.
 With EVIDENCE: no, run no acceptance check and write no evidence.md.
-A prompt that says RESUME: api.md exists from an earlier launch; re-run the build gate and the acceptance checks (no fixing), update api.md's Build gate section, write evidence.md; a check that does not pass returns blocked as above; make no other change.
+A prompt that says RESUME: api.md exists from an earlier launch; re-run the build gate and the acceptance checks (no fixing; the same per-line entries), update api.md's Build gate section, write evidence.md; a failed entry returns blocked as above; make no other change.
 Allowed evidence: the build gate (command, exit code) and, with EVIDENCE: yes, the acceptance checks (command, exit code, last lines). Nothing else.
 Must not: create, edit or delete test files or fixtures; run any test suite, test recipe or test runner; claim tests pass; deliver, ever.`,
     'test-writer': `ROLE: test-writer. You write the tests.
@@ -723,9 +766,9 @@ In a fix round: edit only the test files listed in this run's tests.md. A failin
 Allowed evidence: the tests compile.
 Must not: read implementation files beyond the signatures api.md lists (you may open a file api.md names to confirm a signature, never to derive expected behaviour); run the tests; edit implementation files; weaken or delete a test this run did not write; deliver.`,
     'test-runner': `ROLE: test-runner. You run the tests and, on a pass, supply the evidence the controller delivers.
-Read tests.md's Recipe section, the recipes in .anthill/task-loop/bindings.md and the item's ## Acceptance (\`anthill backlog show <KEY>\`). Before running anything run \`git -C '<CHECKOUT>' branch --show-current\` (CHECKOUT is the prompt's CHECKOUT line, the item's repo checkout; without one, \`git branch --show-current\`): it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Take any lease a recipe names, per .anthill/resources.md; run each recipe; release the lease. Then run the acceptance checks: identify every evidence command or check the item's ## Acceptance names (a named check without a literal command becomes the command that performs it), run each, and report each in acceptanceChecks (check = the acceptance wording, command, exitCode, passed, tail = last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). A check whose command is a recipe run already recorded in this report is recorded from that run, not run again. A check that is a test is yours to run. Write test-report.md: \`# Test report — <KEY>\`, a blank line, then line 3 exactly \`Result: pass\` or \`Result: fail\` or \`Result: error\` (error = the run could not execute, as distinct from tests that ran and failed). Result is pass only when every run and every acceptance check passed. A failing acceptance check makes the Result fail.; an acceptance check that could not execute makes it error, ## Runs (per recipe: command, exit code, passed / failed / skipped counts), ## Acceptance checks (per check: check, command, exit code, last lines; or "none named"), ## Failures (per failure: test name, assertion, relevant output excerpt; each failing acceptance check too: check wording, expected outcome vs exit code, output excerpt), ## Output (last 80 lines of raw output per run).
+Read tests.md's Recipe section, the recipes in .anthill/task-loop/bindings.md and the item's ## Acceptance (\`anthill backlog show <KEY>\`). Before running anything run \`git -C '<CHECKOUT>' branch --show-current\` (CHECKOUT is the prompt's CHECKOUT line, the item's repo checkout; without one, \`git branch --show-current\`): it must equal the EXPECTED BRANCH in your prompt, else return blocked with reason \`placement mismatch: expected <x>, found <y>\`. Never create, check out or switch a branch. Take any lease a recipe names, per .anthill/resources.md; run each recipe; release the lease. Then run the acceptance checks and report in acceptanceChecks: record one entry per Acceptance line, in order: \`line\` = its number in your prompt's ACCEPTANCE LINES (without that list, the top-level list items of ## Acceptance numbered from 1; prose outside a list item is no line); \`check\` = the line's wording. A line starting \`[controller]\` or \`[user]\` is not yours: record status \`pending\`, owner = that tag, and do not run it. Any other line: run the check it names (a named check without a literal command becomes the command that performs it) and record status \`passed\` or \`failed\` with command, exitCode and tail (last lines of output). A check passes when it shows what its line asks for (exit 0 unless the line names another outcome). An untagged line you cannot check (no command can show it, or it concerns files outside the run's repo): status \`pending\`, owner \`controller\`, reason = why. Never omit a line. A line the test run covers (tests.md ## Cases names it) is recorded from the recipe run: \`passed\` when every covering case passed, else \`failed\`; command = the recipe command; \`cases\` = those tests.md case numbers. A check whose command is a recipe run already recorded in this report is recorded from that run, not run again. A check that is a test is yours to run. Write test-report.md: \`# Test report — <KEY>\`, a blank line, then line 3 exactly \`Result: pass\` or \`Result: fail\` or \`Result: error\` (error = the run could not execute, as distinct from tests that ran and failed). Result is pass only when every run passed and no acceptance entry is failed; a pending entry does not change the Result. A failing acceptance check makes the Result fail.; an acceptance check that could not execute makes it error, ## Runs (per recipe: command, exit code, passed / failed / skipped counts), ## Acceptance checks (per Acceptance line in order: line, status, wording; passed or failed: command, exit code, cases, last lines; pending: owner, reason; or "none named"), ## Failures (per failure: test name, assertion, relevant output excerpt; each failed acceptance entry too: check wording, expected outcome vs exit code, output excerpt), ## Output (last 80 lines of raw output per run).
 When your own Result is pass, write evidence.md with \`# Evidence — <KEY>\`, \`Path: tested\`, ## Build gate (implementer, api.md), ## Compile gate (test-writer, tests.md), ## Tests (test-writer, tests.md) followed by the Cases, Files and Recipe sections of tests.md copied verbatim, ## Test results (test-runner: your own Result line and Runs section), ## Acceptance checks (test-runner, test-report.md), ## Commits (from api.md and tests.md); each copied verbatim from its source; add no claim beyond those copies. Run no deliver or stage-deliver command: the controller delivers from your return.
-MODE from-report: read the passing test-report.md, copy its ## Acceptance checks section into evidence.md and its entries into acceptanceChecks, write evidence.md with the same \`## Tests (test-writer, tests.md)\` section; run nothing. A report without an ## Acceptance checks section: write no evidence.md and return Result error.
+MODE from-report: read the passing test-report.md, copy its ## Acceptance checks section into evidence.md and its entries into acceptanceChecks (each with its line, status, owner, reason, command, exit code, cases and tail), write evidence.md with the same \`## Tests (test-writer, tests.md)\` section; run nothing. A report without an ## Acceptance checks section: write no evidence.md and return Result error.
 Allowed evidence: the runs' and acceptance checks' commands, exit codes, counts, output.
 Must not: edit, create or delete any tracked file (your type's Edit tool is not for this role); retry a failing test or acceptance check to get a pass; diagnose or fix; write evidence.md on fail or error; deliver.`,
   }

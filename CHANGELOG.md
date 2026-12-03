@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- task-loop (ANT-40): every line of an item's `## Acceptance` gets one acceptance entry, in order, with status `passed`, `failed` or `pending` (the `CHECK` shape changes: `passed` boolean becomes `status`, plus `line`, `owner`, `reason`, `cases`). Lines tagged `[controller]` or `[user]`, and untagged lines no role can check, are recorded `pending`: they never enter the fix loop or classify, and the run delivers with the evidence line counting passed and pending entries by owner and the untagged pending line numbers. Delivery blocks when the entries do not cover every line of the start state's `acceptanceLines` (needs a CLI with ANT-53; an older CLI skips the coverage check).
+
 - task-loop (ANT-52): an implementer `partial` return with empty `remaining` and non-empty `brokenTests` makes one continuation (prompt `WAVES: none`, counted against the 2) that writes api.md and returns done, so the run reaches write-tests instead of blocking `incomplete: no remaining waves named`; empty `remaining` with empty `brokenTests` still blocks. The implementer contract states the rule: every wave implemented and the gate failing only on `brokenTests` files is `done`; `partial` is for unfinished waves only.
 
 ## 0.13.0
