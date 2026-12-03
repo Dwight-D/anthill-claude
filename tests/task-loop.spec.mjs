@@ -1407,7 +1407,7 @@ test('11.27 prompts carry the numbered ACCEPTANCE LINES; without lines they say 
   assert.ok(rt.includes('1. parse ok'))
   const noEv = callOf(withL.calls, 'implement').prompt
   assert.ok(noEv.includes('EVIDENCE: no'))
-  assert.ok(!/ACCEPTANCE LINES (d+;/.test(noEv))
+  assert.ok(!/ACCEPTANCE LINES \(\d+;/.test(noEv))
   assert.ok(!noEv.includes('ACCEPTANCE LINES: not given'))
   const triv1 = callOf((await run(withKey(), { state: withLines(LINES3) })).calls, 'implement').prompt
   assert.ok(triv1.includes('ACCEPTANCE LINES (3;'))
