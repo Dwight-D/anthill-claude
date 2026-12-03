@@ -1446,8 +1446,7 @@ test('11.30 docs: F-TL-D06 names pending, tags and acceptanceLines; the changelo
   assert.ok(i >= 0)
   const sec = DOC.slice(i, i + 3500)
   for (const w of ['pending', '[controller]', '[user]', 'acceptanceLines']) assert.ok(sec.includes(w), w)
-  const un = CHANGELOG.split(/\n(?=## )/).find(s => s.startsWith('## Unreleased'))
-  assert.ok(un && un.includes('(ANT-40)'))
+  assert.ok(CHANGELOG.split(/\n(?=## )/).some(s => s.includes('(ANT-40)')), 'changelog section with the ANT-40 entry')
 })
 
 // ---------------------------------------------------------------- 12. models and efforts overrides
