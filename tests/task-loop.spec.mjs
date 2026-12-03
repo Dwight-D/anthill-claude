@@ -1441,7 +1441,7 @@ test('11.29 CHECK schema: line, check, status required; status enum; no passed p
   assert.equal(chk.properties.passed, undefined)
 })
 
-test('11.30 docs: F-TL-D06 names pending, tags and acceptanceLines; the changelog has an (ANT-40) entry under Unreleased', () => {
+test('11.30 docs: F-TL-D06 names pending, tags and acceptanceLines; the changelog has an (ANT-40) entry', () => {
   const i = DOC.indexOf('**F-TL-D06**')
   assert.ok(i >= 0)
   const sec = DOC.slice(i, i + 3500)
