@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- task-loop (ANT-52): an implementer `partial` return with empty `remaining` and non-empty `brokenTests` makes one continuation (prompt `WAVES: none`, counted against the 2) that writes api.md and returns done, so the run reaches write-tests instead of blocking `incomplete: no remaining waves named`; empty `remaining` with empty `brokenTests` still blocks. The implementer contract states the rule: every wave implemented and the gate failing only on `brokenTests` files is `done`; `partial` is for unfinished waves only.
+
 ## 0.13.0
 
 - task-loop (ANT-49): a launch without a `placement` argument runs preflight with `--placement current`, so a run that reaches implement gets the checked-out branch as `start.placement.branch` and a non-empty expected branch. Research and spec runs still pass no placement flag.
