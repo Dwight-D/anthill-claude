@@ -1669,6 +1669,44 @@ test('14.14 the spec-writer contract: core of about 150 lines plus one "## Wave 
   assert.match(callOf(y.calls, 'spec').prompt, /10(-|\sto\s)30 lines/)
 })
 
+test('14.15 partial with empty remaining and non-empty brokenTests: one WAVES: none continuation, then write-tests lists exactly those files', async () => {
+  const bt = ['tests/a.spec.mjs', 'tests/b.spec.mjs']
+  const { r, calls, stages } = await run(withKey(), { state: () => testedE(), implement: [PARTIAL([], { brokenTests: bt }), IMPL_GATE_FAIL({ brokenTests: bt })] })
+  const impl = implCalls(calls)
+  assert.equal(impl.length, 2)
+  assert.match(impl[1].prompt, /CONTINUATION 1 of 2/)
+  assert.match(impl[1].prompt, /WAVES: none/)
+  assert.deepEqual(stages.slice(0, 4), ['explore', 'implement', 'implement', 'write-tests'])
+  const tw = callOf(calls, 'write-tests')
+  assert.match(tw.prompt, /BROKEN TESTS/)
+  assert.ok(tw.prompt.includes('tests/a.spec.mjs') && tw.prompt.includes('tests/b.spec.mjs'))
+  assert.deepEqual(r.brokenTests, bt)
+  assert.equal(r.continuations, 1)
+})
+
+test('14.16 partial with empty remaining and empty brokenTests blocks "incomplete: no remaining waves named" after one implementer call', async () => {
+  const { r, calls } = await run(withKey(), { state: () => testedE(), implement: PARTIAL([], { brokenTests: [] }) })
+  assert.equal(implCalls(calls).length, 1)
+  assert.equal(r.outcome, 'blocked')
+  assert.match(r.reason, /incomplete: no remaining waves named/)
+  assert.deepEqual(r.controllerCommands, blockCmd(r.reason))
+})
+
+test('14.17 the empty-remaining continuation counts against MAX_CONTINUATIONS', async () => {
+  const bt = ['tests/a.spec.mjs']
+  // one real continuation, then the brokenTests fallback is the second (last) continuation
+  let x = await run(withKey(), { state: () => testedE(), implement: [PARTIAL(['W2']), PARTIAL([], { brokenTests: bt }), IMPL_GATE_FAIL({ brokenTests: bt })] })
+  assert.equal(implCalls(x.calls).length, 3)
+  assert.match(implCalls(x.calls)[2].prompt, /CONTINUATION 2 of 2/)
+  assert.match(implCalls(x.calls)[2].prompt, /WAVES: none/)
+  assert.equal(x.r.continuations, 2)
+  // the fallback continuation returning partial again with the limit reached blocks
+  x = await run(withKey(), { state: () => testedE(), implement: PARTIAL([], { brokenTests: bt }) })
+  assert.equal(implCalls(x.calls).length, 3)
+  assert.equal(x.r.outcome, 'blocked')
+  assert.match(x.r.reason, /incomplete: no remaining waves named/)
+})
+
 // ---------------------------------------------------------------- 15. documents
 
 test('15.1 the companion spec states the item-plan flow: preflight, start state, plan stage, resume rules', () => {
