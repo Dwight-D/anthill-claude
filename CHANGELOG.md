@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0
 
 - supervisor compact hooks: a `PreCompact` hook adds instructions to the compaction (what a supervisor's summary keeps and drops) and a `SessionStart` hook with matcher `compact` puts `.anthill/supervisor/agenda.md`, the files listed in `.anthill/supervisor/compact-include` and the newest report file names back into the fresh context, capped at 9000 characters. Both run `hooks/scripts/supervisor-compact.mjs` and do something only when `ANTHILL_SUPERVISOR=1`; every other session gets no output.
 - `session-profile` skill: `skills/session-profile/profile.mjs` reads a session transcript and prints where its context and turns went (context growth, turns by trigger, inbound agent messages, tool use, outbound messages, largest blocks); `--out` writes extract files for cheap summarizer agents; `--list` shows a project's newest transcripts. The skill carries the procedure and the question sets for the summarizers.
