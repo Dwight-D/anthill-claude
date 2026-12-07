@@ -10,14 +10,39 @@ Claude Code mods (a Claude Code plugin) for Anthill sessions: UI, hooks, and oth
 - **now-pane** — a docked "Anthill" pane listing the installation's active, validation and needs-review backlog items, key chips under transcript rows that mention an item (`ANT-74` or `¤ah:ANT-74`), a detail view, a status-line count and the `/ant` command (see below).
 - **skills** — `explore` and `worker-explore`: codebase discovery delegated to a cheap haiku explorer, which returns a facts-only summary (see below).
 - **task-loop** — the `anthill-claude:task-loop` workflow and its agent types: carries one backlog item through plan, research, explore, spec, implement, write-tests and run-tests to delivery, one role agent per stage (see below).
+- **supervisor compact hooks** — with `ANTHILL_SUPERVISOR=1` in the environment (set by the project's supervisor launcher, which starts `claude --autocompact 200k`), a `PreCompact` hook tells the compaction what a supervisor's summary keeps and drops, and a `SessionStart` hook (matcher `compact`) puts `.anthill/supervisor/agenda.md`, the files named in `.anthill/supervisor/compact-include` and the newest report file names back into the fresh context (see below). Without the variable they print nothing.
+- **session-profile** — a skill with a bundled script that measures where a session's context and turns went, from its transcript, without an agent reading it (see below).
 - **spark-nodes** — chips under messages that mention a Spark node as `¤sp:n` or `¤sp:PROJ-n`; pressing one opens a box with the node's title, type and summary, and "Show content" fetches the full content on demand (see below). Colors come from `hooks/theme.ts`.
 
 ### skills
 
-The plugin ships two skills in `skills/`, loaded from the plugin root on install:
+The plugin ships three skills in `skills/`, loaded from the plugin root on install:
 
 - `explore` (parent side) — spawns an `anthill-claude:explorer` subagent (haiku) with a self-contained brief and works from its fact report. Invoked by agents on their own or by the user as `/explore`.
 - `worker-explore` (explorer side) — the report contract the explorer follows (facts only, read-only, numbered sections, length cap). Agent-only; preloaded into the `explorer` type.
+- `session-profile` — runs `skills/session-profile/profile.mjs` on a session transcript. Invoked by agents on their own or by the user as `/session-profile`.
+
+### supervisor compact hooks
+
+A session that coordinates agents pays its whole context again on every turn. Two hooks in `hooks/hooks.json`, both running `hooks/scripts/supervisor-compact.mjs`, make an early auto-compaction safe for such a session. They act only when the environment variable `ANTHILL_SUPERVISOR` is `1` (the project's supervisor launcher sets it and starts `claude --autocompact 200k`) and the project has a `.anthill/supervisor/` directory at or above the hook's `cwd`; otherwise they print nothing and exit 0, and an error never fails the session.
+
+| Hook | Output |
+| --- | --- |
+| `PreCompact` | Instructions added to the compaction: keep every live agent (name, role, model, assignment, report path, running or idle), running background commands, open questions and decisions, the user's stated instructions verbatim, backlog items in flight, unverified commit hashes; drop log excerpts, command output, worker narrative, acted-on results and sent briefs. |
+| `SessionStart` (matcher `compact`) | A header (the session is still the supervisor; run `ListAgents`; the files below outrank the summary), then `.anthill/supervisor/agenda.md`, each file named by `.anthill/supervisor/compact-include` (one project-relative path per line, `#` comments, `*` allowed in the last path segment, each cut at 3000 characters, paths leaving the project ignored), and the 12 newest file names in `.anthill/supervisor/scratchpad` with their modification time. At most 9000 characters in total; `[truncated]` marks a cut. |
+
+Files: `hooks/scripts/supervisor-compact.mjs`, `tests/supervisor-compact.spec.mjs`.
+
+### session-profile
+
+```
+node skills/session-profile/profile.mjs --list [<project dir>]
+node skills/session-profile/profile.mjs <transcript.jsonl> [--out <dir>] [--top 25]
+```
+
+`--list` shows the newest 15 transcripts of a project (`~/.claude/projects/<slug>/`). The profile streams a transcript and prints ten tables: line types, chars by category, compactions, context growth, turns by trigger (agent idle notification, agent report, task notification, user input, tool-loop), turns by output size, inbound agent messages, own tool use, outbound messages and agent spawns, and the largest blocks. Only `user` and `assistant` lines count as conversation; usage is counted once per `message.id`. `--out` also writes extract files (`inbound_messages_<k>.txt`, `own_text.txt`, `shell_calls.txt`, `sends_and_spawns.txt`) that the skill hands to haiku subagents for the qualitative pass, so no agent reads the transcript itself. Node standard library only.
+
+Files: `skills/session-profile/SKILL.md`, `skills/session-profile/profile.mjs`, `tests/session-profile.spec.mjs`, `tests/fixtures/session-profile/sample.jsonl`.
 
 ### task-loop
 

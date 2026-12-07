@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- supervisor compact hooks: a `PreCompact` hook adds instructions to the compaction (what a supervisor's summary keeps and drops) and a `SessionStart` hook with matcher `compact` puts `.anthill/supervisor/agenda.md`, the files listed in `.anthill/supervisor/compact-include` and the newest report file names back into the fresh context, capped at 9000 characters. Both run `hooks/scripts/supervisor-compact.mjs` and do something only when `ANTHILL_SUPERVISOR=1`; every other session gets no output.
+- `session-profile` skill: `skills/session-profile/profile.mjs` reads a session transcript and prints where its context and turns went (context growth, turns by trigger, inbound agent messages, tool use, outbound messages, largest blocks); `--out` writes extract files for cheap summarizer agents; `--list` shows a project's newest transcripts. The skill carries the procedure and the question sets for the summarizers.
+
 ## 0.14.0
 
 - task-loop (ANT-40): every line of an item's `## Acceptance` gets one acceptance entry, in order, with status `passed`, `failed` or `pending` (the `CHECK` shape changes: `passed` boolean becomes `status`, plus `line`, `owner`, `reason`, `cases`). Lines tagged `[controller]` or `[user]`, and untagged lines no role can check, are recorded `pending`: they never enter the fix loop or classify, and the run delivers with the evidence line counting passed and pending entries by owner and the untagged pending line numbers. Delivery blocks when the entries do not cover every line of the start state's `acceptanceLines` (needs a CLI with ANT-53; an older CLI skips the coverage check).

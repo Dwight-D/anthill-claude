@@ -1,6 +1,29 @@
 {
-  "description": "Links the Claude Code session (and its transcript) to the backlog item an anthill backlog claim/deliver/close/block/release command names, via anthill session link, and records who filed an item after anthill backlog new, via anthill backlog reporter; plus the hooks module (register.tsx: timestamps, language sanitization, session correlation).",
+  "description": "Links the Claude Code session (and its transcript) to the backlog item an anthill backlog claim/deliver/close/block/release command names, via anthill session link, and records who filed an item after anthill backlog new, via anthill backlog reporter; plus the hooks module (register.tsx: timestamps, language sanitization, session correlation); plus supervisor compact hooks (PreCompact instructions and SessionStart context after a compaction, active when ANTHILL_SUPERVISOR=1).",
   "hooks": {
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/supervisor-compact.mjs\" precompact || true",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/supervisor-compact.mjs\" sessionstart || true",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Bash",
